@@ -33,6 +33,9 @@ AGENT_TOOLS: dict[str, frozenset[str]] = {
     "analyst": frozenset(),
     "critic": frozenset({"read_note"}),
     "approval": frozenset(),
+    # The Stage 5 single-agent baseline retrieves through the same tools
+    # as the researcher; it is a comparator, not a workflow node.
+    "baseline": frozenset({"search_corpus", "read_note"}),
 }
 """Per-agent tool allowlists (SPEC.md section 4)."""
 

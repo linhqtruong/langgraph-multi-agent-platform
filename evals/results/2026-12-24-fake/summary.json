@@ -1,0 +1,109 @@
+{
+  "session": {
+    "session_id": "2026-12-24-fake",
+    "date": "2026-12-24",
+    "provider": "fake",
+    "model": "deterministic fake",
+    "host_role": "offline (deterministic fake adapter)",
+    "regressed_analyst": false,
+    "task_count": 40,
+    "corpus_size": 20,
+    "code_commit": "d5336ba"
+  },
+  "summary": {
+    "multi_agent": {
+      "runs": 40,
+      "successes": 29,
+      "success_rate": 0.725,
+      "by_category": {
+        "distractor_resistance": {
+          "runs": 6,
+          "successes": 3,
+          "success_rate": 0.5
+        },
+        "multi_note": {
+          "runs": 7,
+          "successes": 7,
+          "success_rate": 1.0
+        },
+        "straightforward": {
+          "runs": 19,
+          "successes": 19,
+          "success_rate": 1.0
+        },
+        "unanswerable": {
+          "runs": 8,
+          "successes": 0,
+          "success_rate": 0.0
+        }
+      },
+      "citation_resolution_rate": 1.0,
+      "mean_evidence_recall": 0.9156,
+      "mean_claim_support_rate": 1.0,
+      "mean_tokens_estimated": 409.5128,
+      "mean_tokens_reported": null,
+      "mean_latency_seconds": 0.0054,
+      "status_counts": {
+        "approved": 39,
+        "exception": 1
+      },
+      "failure_label_counts": {
+        "specification_issues/disobedience_to_task_specification": 10,
+        "specification_issues/step_repetition": 1,
+        "task_verification_failures/incorrect_verification": 7
+      },
+      "failure_cluster_counts": {
+        "specification_issues": 11,
+        "task_verification_failures": 7
+      },
+      "unanswerable_runs": 8,
+      "abstentions": 1
+    },
+    "single_agent": {
+      "runs": 40,
+      "successes": 30,
+      "success_rate": 0.75,
+      "by_category": {
+        "distractor_resistance": {
+          "runs": 6,
+          "successes": 3,
+          "success_rate": 0.5
+        },
+        "multi_note": {
+          "runs": 7,
+          "successes": 7,
+          "success_rate": 1.0
+        },
+        "straightforward": {
+          "runs": 19,
+          "successes": 19,
+          "success_rate": 1.0
+        },
+        "unanswerable": {
+          "runs": 8,
+          "successes": 1,
+          "success_rate": 0.125
+        }
+      },
+      "citation_resolution_rate": 1.0,
+      "mean_evidence_recall": 0.9156,
+      "mean_claim_support_rate": 1.0,
+      "mean_tokens_estimated": 190.85,
+      "mean_tokens_reported": null,
+      "mean_latency_seconds": 0.0,
+      "status_counts": {
+        "completed": 40
+      },
+      "failure_label_counts": {
+        "specification_issues/disobedience_to_task_specification": 10,
+        "task_verification_failures/no_or_incomplete_verification": 7
+      },
+      "failure_cluster_counts": {
+        "specification_issues": 10,
+        "task_verification_failures": 7
+      },
+      "unanswerable_runs": 8,
+      "abstentions": 1
+    }
+  }
+}

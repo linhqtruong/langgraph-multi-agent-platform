@@ -20,3 +20,7 @@ build/
 credentials*
 node_modules/
 *.tsbuildinfo
+
+# Eval gate scratch sessions (proof log is committed; sessions are not)
+evals/results/gate-check/
+evals/results/manual-fake/

@@ -193,15 +193,56 @@ every stage:
 - Each stage ends with: tests green, ruff clean, README claims re-checked against
   the code, and a git commit that says what the stage actually delivered.
 
-## 9. Eval plan (Stage 5 — specified now, built later)
+## 9. Evals (Stage 5 — built Dec 24, 2026)
 
-- Golden set: 30–50 research questions over the corpus with expected evidence ids
-  and must-include facts.
-- Systems compared: this multi-agent workflow vs a single-agent baseline (one
-  retrieve-and-write pass, same adapter, same corpus).
-- Metrics: task success % (critic-pass + human spot-check rubric), citation
-  precision, cost/task (tokens), latency. Published in the README as the headline
-  table, win or lose, with a CI gate that fails on regression.
+As built (the plan above, with the deltas this stage actually made):
+
+- **Golden set:** 40 tasks in `evals/tasks.jsonl` over the corpus, which
+  grew from 7 to 20 notes for this stage (tomato-growing and sourdough
+  clusters added, each with planted distractors). Mix: 19
+  straightforward, 7 multi-note, 6 distractor-resistance, 8
+  unanswerable. Each task carries expected evidence ids (or
+  `unanswerable: true`) and scoring notes. Design: `evals/README.md`.
+- **Systems compared:** the workflow vs the single-agent baseline in
+  `baseline.py` — one retrieve-and-write pass, same adapter, same
+  corpus, same search tool and limit, same cited-output contract. The
+  baseline has no critic, revisions, or gate; the asymmetry is the
+  experimental variable and is documented wherever numbers appear.
+- **Scoring is deterministic code** (`evals/scoring.py`): citation
+  resolution, expected-evidence recall, abstention, and a documented
+  composite success rule. One heuristic is admitted: claim support by
+  lexical overlap with the cited note, labeled heuristic in code, docs,
+  and artifacts. No LLM judge. (This replaces the plan's "human
+  spot-check rubric" with the mechanical composite; the components are
+  all stored per run so the composite never hides a cause.)
+- **Full traces:** every run of both systems is persisted
+  (`evals/results/<session>/runs.jsonl`) with per-step outputs, tool
+  calls including allowlist denials (via a recording gateway wrapper),
+  the graph's structured `events`, critic verdicts, tokens (estimated
+  and, for Ollama, server-reported), latency, scores, and failure
+  labels.
+- **Failure labels:** every failed run is labeled by the rule-based
+  classifier in `evals/labels.py` using the MAST taxonomy
+  (arXiv:2503.13657), with the rubric and adaptations in
+  `evals/FAILURE_LABELS.md` — including one explicit non-MAST extension
+  (`infrastructure/tool_or_model_failure`) rather than a force-fit.
+- **Sessions run:** deterministic fake (the CI baseline) plus real
+  qwen3-vl:8b-instruct sessions on both fleet Ollama hosts (Mac M2 and
+  RTX 5080 roles), the full 40 tasks × both systems on each. Headline:
+  75% vs 75% task success on both hosts; the workflow costs ~40% more
+  tokens and ~2.2× the latency. Published in the README win or lose —
+  it was a tie.
+- **CI gate:** `.github/workflows/ci.yml` runs the test suite and
+  `make eval-gate`, which re-runs the fake session against
+  `evals/gate_thresholds.json` (recorded from the Stage 5 fake session;
+  exact floors, safe because the fake is deterministic) and then
+  requires the gate to *fail* on a deliberately regressed analyst
+  (citation markers stripped). The proof is committed at
+  `evals/results/gate-proof.txt`.
+- **Harness transport note:** eval runs drive the workflow through the
+  in-process tool gateway (wrapped for recording), not MCP. Retrieval
+  is the identical function over the identical corpus; the MCP path
+  keeps its own tests.
 
 ## 10. Repo layout (v1)
 
@@ -225,7 +266,12 @@ every stage:
 │   ├── nodes.py               # supervisor / researcher / analyst / critic / approval
 │   ├── graph.py               # graph assembly + checkpointer helpers
 │   ├── cli.py                 # command-line demo entry point
-│   └── api.py                 # FastAPI service: runs, SSE stream, decisions (Stage 3)
+│   ├── api.py                 # FastAPI service: runs, SSE stream, decisions (Stage 3)
+│   ├── baseline.py            # single-agent baseline (Stage 5)
+│   └── evals/                 # eval harness: tasks, recording gateway,
+│                              # scorers, MAST labels, runner, gate (Stage 5)
+├── evals/                     # golden tasks, design docs, results (Stage 5)
+├── .github/workflows/         # CI: tests + eval gate (Stage 5)
 ├── web/                       # React + TypeScript approval UI (Stage 3)
 └── tests/
     ├── test_smoke.py
@@ -234,7 +280,8 @@ every stage:
     ├── test_mcp_tools.py          # Stage 2
     ├── test_postgres_checkpoint.py  # Stage 2, runs when a DSN is provided
     ├── test_api.py                # Stage 3, API lifecycle + SSE + gate decisions
-    └── test_reliability.py        # Stage 4, fault-injection failure-recovery suite
+    ├── test_reliability.py        # Stage 4, fault-injection failure-recovery suite
+    └── test_evals.py              # Stage 5, golden set + baseline + scorers + gate
 ```
 
 ## 11. Out of scope for v1
@@ -243,11 +290,13 @@ every stage:
   corpus only until a later stage.
 - Authentication for the API/UI (the local API is unauthenticated in v1,
   localhost-only, flagged in the README),
-  evals + baseline (Stage 5), GitHub upload / release (Stage 6, on Linh's
+  GitHub upload / release (Stage 6, on Linh's
   word only). (The MCP server and the Ollama adapter moved out of this
   list in Stage 2 — both are built and verified; the Stage 4 reliability
   pack — budgets, retries, loop detection, failure-recovery suite — moved
-  out in Stage 4, also built and verified.)
+  out in Stage 4, also built and verified; the Stage 5 eval harness —
+  golden set, baseline, scorers, MAST labels, CI gate — moved out in
+  Stage 5, also built and verified.)
 - Frontier-model integrations and Langfuse wiring (adapter interface is ready).
 - A long-lived remote (HTTP) MCP server; Stage 2 uses per-call stdio.
 - Multi-question batch runs, user accounts, any hosted deployment.
@@ -275,3 +324,13 @@ every stage:
   library plus the existing httpx/langgraph stack. Suite after Stage 4:
   36 passed + 1 skipped (Postgres DSN test) on the M1; the
   fault-injection file runs in ~3s with zero-delay test policies
+- Stage 5 additions (Dec 24, 2026): no new dependencies — the eval
+  harness is stdlib + pydantic over the existing stack. Suite after
+  Stage 5: 55 passed + 1 skipped on the M1. Real-model eval sessions
+  were executed from the M1 against both fleet Ollama hosts
+  (qwen3-vl:8b-instruct, temperature 0), in per-task-group chunks
+  merged with the runner's own summarize/render functions, after two
+  infrastructure incidents documented in the stage report (a
+  macOS Local Network denial for orphaned background processes, and
+  half-open connections on the M2's Ethernet path; the Wi-Fi address
+  was used for the M2 session).

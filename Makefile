@@ -1,7 +1,7 @@
 VENV := .venv
 PY := $(VENV)/bin/python
 
-.PHONY: setup test lint demo api web-install web-build web-dev
+.PHONY: setup test lint demo api web-install web-build web-dev eval eval-gate
 
 setup:
 	python3.12 -m venv $(VENV)
@@ -28,3 +28,10 @@ web-build:
 
 web-dev:
 	cd web && npm run dev
+
+
+eval:
+	$(PY) -m multiagent_platform.evals.runner --session-id manual-fake --out-dir evals/results/manual-fake
+
+eval-gate:
+	$(PY) -m multiagent_platform.evals.gate --self-test

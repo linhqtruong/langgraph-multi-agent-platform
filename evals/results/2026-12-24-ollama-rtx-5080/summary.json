@@ -1,0 +1,115 @@
+{
+  "session": {
+    "session_id": "2026-12-24-ollama-rtx-5080",
+    "date": "2026-12-24",
+    "provider": "ollama",
+    "model": "qwen3-vl:8b-instruct",
+    "host_role": "RTX 5080 Ollama (Windows PC)",
+    "regressed_analyst": false,
+    "task_count": 40,
+    "corpus_size": 20,
+    "code_commit": "d5336ba"
+  },
+  "summary": {
+    "multi_agent": {
+      "runs": 40,
+      "successes": 30,
+      "success_rate": 0.75,
+      "by_category": {
+        "distractor_resistance": {
+          "runs": 6,
+          "successes": 5,
+          "success_rate": 0.8333
+        },
+        "multi_note": {
+          "runs": 7,
+          "successes": 6,
+          "success_rate": 0.8571
+        },
+        "straightforward": {
+          "runs": 19,
+          "successes": 19,
+          "success_rate": 1.0
+        },
+        "unanswerable": {
+          "runs": 8,
+          "successes": 0,
+          "success_rate": 0.0
+        }
+      },
+      "citation_resolution_rate": 1.0,
+      "mean_evidence_recall": 0.9521,
+      "mean_claim_support_rate": 0.974,
+      "mean_tokens_estimated": 336.2564,
+      "mean_tokens_reported": 682.25,
+      "mean_latency_seconds": 1.6326,
+      "status_counts": {
+        "approved": 32,
+        "error": 7,
+        "exception": 1
+      },
+      "failure_label_counts": {
+        "infrastructure/tool_or_model_failure": 7,
+        "specification_issues/disobedience_to_task_specification": 1,
+        "specification_issues/step_repetition": 1,
+        "task_verification_failures/incorrect_verification": 2
+      },
+      "failure_cluster_counts": {
+        "infrastructure": 7,
+        "specification_issues": 2,
+        "task_verification_failures": 2
+      },
+      "unanswerable_runs": 8,
+      "abstentions": 8
+    },
+    "single_agent": {
+      "runs": 40,
+      "successes": 30,
+      "success_rate": 0.75,
+      "by_category": {
+        "distractor_resistance": {
+          "runs": 6,
+          "successes": 5,
+          "success_rate": 0.8333
+        },
+        "multi_note": {
+          "runs": 7,
+          "successes": 6,
+          "success_rate": 0.8571
+        },
+        "straightforward": {
+          "runs": 19,
+          "successes": 19,
+          "success_rate": 1.0
+        },
+        "unanswerable": {
+          "runs": 8,
+          "successes": 0,
+          "success_rate": 0.0
+        }
+      },
+      "citation_resolution_rate": 1.0,
+      "mean_evidence_recall": 0.9521,
+      "mean_claim_support_rate": 0.974,
+      "mean_tokens_estimated": 53.725,
+      "mean_tokens_reported": 488.525,
+      "mean_latency_seconds": 0.6532,
+      "status_counts": {
+        "completed": 32,
+        "error": 8
+      },
+      "failure_label_counts": {
+        "infrastructure/tool_or_model_failure": 8,
+        "specification_issues/disobedience_to_task_specification": 1,
+        "task_verification_failures/no_or_incomplete_verification": 2
+      },
+      "failure_cluster_counts": {
+        "infrastructure": 8,
+        "specification_issues": 1,
+        "task_verification_failures": 2
+      },
+      "unanswerable_runs": 8,
+      "abstentions": 8
+    }
+  }
+}

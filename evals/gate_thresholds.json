@@ -1,0 +1,15 @@
+{
+  "recorded_from_session": "2026-12-24-fake",
+  "recorded_date": "2026-12-24",
+  "note": "Floors are the exact metrics of the recorded deterministic fake-adapter session. The fake adapter is deterministic, so exact floors are safe: any behavior change on the golden set moves a metric and trips the gate. Recorded by the Stage 5 build; see evals/results/2026-12-24-fake/summary.json.",
+  "systems": {
+    "multi_agent": {
+      "success_rate": 0.725,
+      "citation_resolution_rate": 1.0
+    },
+    "single_agent": {
+      "success_rate": 0.75,
+      "citation_resolution_rate": 1.0
+    }
+  }
+}

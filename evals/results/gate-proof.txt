@@ -1,0 +1,12 @@
+Eval gate proof
+Date: 2026-12-24
+Thresholds: evals/gate_thresholds.json (recorded from session 2026-12-24-fake)
+
+Normal prompts: gate PASS
+Regressed analyst (citations stripped): gate FAIL
+  - multi_agent: success_rate 0.0000 below floor 0.7250
+  - multi_agent: citation_resolution_rate 0.0000 below floor 1.0000
+  - single_agent: success_rate 0.0250 below floor 0.7500
+  - single_agent: citation_resolution_rate 0.0000 below floor 1.0000
+
+Verdict: the gate passes on the real prompts and catches the regression.
