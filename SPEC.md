@@ -249,7 +249,7 @@ As built (the plan above, with the deltas this stage actually made):
 ```
 .                              # repo root = this folder
 ├── PLAN.md  TEARDOWN.md  SPEC.md
-├── README.md  CONTRIBUTING.md  LICENSE (Stage 6)  .editorconfig  .gitignore
+├── README.md  CHANGELOG.md  CONTRIBUTING.md  LICENSE  .editorconfig  .gitignore
 ├── Makefile  pyproject.toml  docker-compose.yml
 ├── data/corpus/               # sample notes (Stage 1, authored in-repo)
 ├── docs/                      # ADRs and deep-dives (grows by stage)
@@ -290,8 +290,8 @@ As built (the plan above, with the deltas this stage actually made):
   corpus only until a later stage.
 - Authentication for the API/UI (the local API is unauthenticated in v1,
   localhost-only, flagged in the README),
-  GitHub upload / release (Stage 6, on Linh's
-  word only). (The MCP server and the Ollama adapter moved out of this
+  GitHub upload / release (shipped in Stage 6
+  as v1.0.0, Dec 2026). (The MCP server and the Ollama adapter moved out of this
   list in Stage 2 — both are built and verified; the Stage 4 reliability
   pack — budgets, retries, loop detection, failure-recovery suite — moved
   out in Stage 4, also built and verified; the Stage 5 eval harness —

@@ -5,6 +5,22 @@
 ![Python >=3.11](https://img.shields.io/badge/python-%3E%3D3.11-blue)
 ![LangGraph 1.3](https://img.shields.io/badge/langgraph-1.3-blue)
 
+## Results at a glance
+
+Benchmarked against a single-agent baseline on a 40-task golden set
+(qwen3-vl:8b-instruct, temperature 0, local Ollama hosts, Dec 24, 2026):
+
+| System | Task success | Citations resolved | Evidence recall | Tokens/task | Latency/task |
+|---|---|---|---|---|---|
+| Multi-agent | 75% (30/40) | 100% | 95% | ~689 | 1.6-4.4 s |
+| Single-agent | 75% (30/40) | 100% | 95% | 489 | 0.65-2.0 s |
+
+An honest tie on success: the multi-agent machinery costs ~40% more
+tokens and ~2.2x the latency, and buys the approval gate, the budgets,
+the durable checkpoint, and independent citation verification. Full
+tables, MAST failure labels, and traces are in
+[Eval results](#eval-results-stage-5).
+
 ## Why this exists
 
 Most multi-agent demos are two chatbots passing messages until one of them sounds confident. They have no durable state, no approval gate, no budget, and no way to prove the output is right. This repository is the opposite exercise: **one** real workflow, built to the standard a production system is judged by.
@@ -339,16 +355,26 @@ proven against a deliberately citation-stripped analyst variant in
 
 ## Roadmap
 
-- **Stage 1:** walking skeleton — typed state, supervisor graph, fake adapter, sample corpus, SQLite checkpointing, HITL interrupt, smoke + resume tests.
+All six build stages are complete and shipped as v1.0.0:
+
+- **Stage 0+1:** teardown + spec, walking skeleton — typed state, supervisor graph, fake adapter, sample corpus, SQLite checkpointing, HITL interrupt, smoke + resume tests.
 - **Stage 2:** real Ollama adapter with schema-validated output and bounded retries, MCP tool server + client gateway with per-agent allowlists, Postgres checkpointer verified against a real database, fleet runs against two Ollama hosts.
 - **Stage 3:** FastAPI service (run management, SSE trace streaming, gate decisions through the graph's resume contract) and a React/TypeScript approval UI — live pipeline view, approval screen with cited draft + evidence + critic verdict, result and rejected states.
-- **Stage 4 (this commit):** reliability pack — per-run budgets (tokens, steps, wall-clock, revisions) enforced by the supervisor with a `budget_exceeded` terminal status, loop detection for no-progress revisions, retry-with-backoff for transient tool/model failures only, and a fault-injection failure-recovery test suite (tool errors, timeouts, stuck loops, unreachable endpoints). The approval UI shows the reliability terminal states distinctly.
-- **Stage 5 (this commit):** evals — a 40-task golden set over a corpus grown from 7 to 20 notes, a single-agent baseline under a documented fairness contract, deterministic scorers, MAST failure labels on every failed run, real-model sessions on two fleet hosts (headline table above), and a CI eval gate proven against a deliberately regressed analyst prompt.
-- **Stage 6:** polish and public release.
+- **Stage 4:** reliability pack — per-run budgets (tokens, steps, wall-clock, revisions) enforced by the supervisor with a `budget_exceeded` terminal status, loop detection for no-progress revisions, retry-with-backoff for transient tool/model failures only, and a fault-injection failure-recovery test suite (tool errors, timeouts, stuck loops, unreachable endpoints). The approval UI shows the reliability terminal states distinctly.
+- **Stage 5:** evals — a 40-task golden set over a corpus grown from 7 to 20 notes, a single-agent baseline under a documented fairness contract, deterministic scorers, MAST failure labels on every failed run, real-model sessions on two fleet hosts (headline table above), and a CI eval gate proven against a deliberately regressed analyst prompt.
+- **Stage 6:** history hygiene (full-history secrets scan before the first push), final polish, and this v1.0.0 public release.
+
+Future work (not built, not promised):
+
+- An abstention path in the output contract, so unanswerable questions end as abstentions instead of schema errors — the eval's main finding.
+- Semantic retrieval in place of keyword scoring over the sample corpus.
+- A long-lived remote (HTTP) MCP server instead of stdio spawned per call.
+- A recorded terminal demo (asciinema/GIF) alongside the approval screenshot.
+- Optional Langfuse tracing export; the adapter interface is ready.
 
 ## Limitations
 
-Honest list, as of Stage 5:
+Honest list, as of v1.0.0:
 
 - The default model is still a deterministic fake whose drafts are assembled from corpus claims — that is what makes the default demo reproducible. The Ollama adapter generates real prose, but it is constrained to the retrieved evidence, and on a 20-note corpus its drafts necessarily stay close to the source claims.
 - Retrieval is keyword scoring over twenty short sample notes. It is transparent and testable; it is not semantic search.
