@@ -14,7 +14,7 @@ It answers a research question over a corpus and produces a synthesis in which *
 What it proves, concretely:
 
 - **Durable execution** — checkpointed state at every step (SQLite or Postgres), with tests that resume a paused run in a new graph instance against both stores.
-- **Human-in-the-loop as a mechanism** — a LangGraph `interrupt()` gate, not an `input()` prompt.
+- **Human-in-the-loop as a mechanism** — a LangGraph `interrupt()` gate, not an `input()` prompt; driven from the CLI or the React approval UI (Stage 3), both resuming the same durable checkpoint.
 - **Guardrails in code, not prompts** — citation verification, revision limits, and recursion limits are enforced by the graph, not requested from the model.
 - **Typed hand-offs** — Pydantic models validate every structured payload crossing a node boundary, including real model output: malformed output is retried a bounded number of times, then the run fails cleanly.
 - **Tools through MCP, with allowlists** — the researcher calls corpus tools through an in-repo MCP server (stdio); a per-agent allowlist is enforced before any tool runs, and a test proves a non-allowlisted call is refused.
@@ -67,6 +67,27 @@ CHECKPOINT_BACKEND=postgres POSTGRES_DSN=postgresql://multiagent@localhost:5432/
 
 Configuration comes from the environment only — see `.env.example`. No
 secrets live in this repository.
+
+### Approval UI
+
+The human gate has a web UI (Stage 3): a FastAPI service wraps the graph,
+streams node events over Server-Sent Events, and serves a React/TypeScript
+approval app. The API never edits graph state — an approve/reject decision
+is delivered only by resuming the graph at its interrupt, exactly as the
+CLI does.
+
+```bash
+make setup        # now also installs the API dependencies
+make web-install  # install the frontend dependencies (Node 18+)
+make web-build    # build the frontend into web/dist
+make api          # serve API + built UI on http://127.0.0.1:8000
+```
+
+Open http://127.0.0.1:8000, ask the sample question, and the run pauses at
+the approval screen below. For frontend development, `make web-dev` runs
+Vite with the API proxied. A run can be deep-linked with `?run=<run_id>`,
+which reattaches the UI to a run started elsewhere (the CLI, a test, a
+previous session).
 
 ## Demo
 
@@ -121,6 +142,15 @@ To work the gate yourself, across two processes:
 
 The second command resumes from the same SQLite checkpoint file — the first process is gone by then. That is the point.
 
+### The approval screen (Stage 3)
+
+The same gate, in the browser. This screenshot is a real run, paused at the
+gate — the draft with its citation chips, the evidence each citation
+resolves to, the critic's verdict, and the decision the human is about to
+make:
+
+![Approval screen: a run paused at the human gate](docs/approval-ui.png)
+
 ### Real-model runs (Stage 2)
 
 The same graph, run from a Mac M1 against two Ollama servers on the
@@ -153,7 +183,7 @@ The queen stays protected at the warm center of the cluster and largely stops la
 ```text
 .
 ├── PLAN.md / TEARDOWN.md / SPEC.md   # plan, competitive teardown, and the v1 spec
-├── Makefile                          # setup / test / lint / demo
+├── Makefile                          # setup / test / lint / demo / api / web-*
 ├── pyproject.toml                    # packaging, pytest, and ruff configuration
 ├── docker-compose.yml                # Postgres checkpointer service (trust auth, no password)
 ├── .env.example                      # placeholder config; real values come from the environment
@@ -170,9 +200,13 @@ The queen stays protected at the warm center of the cluster and largely stops la
 │   ├── mcp_client.py                 # MCP client gateway used by the researcher
 │   ├── nodes.py                      # supervisor, researcher, analyst, critic, approval
 │   ├── graph.py                      # graph assembly + SQLite/Postgres checkpointer helpers
-│   └── cli.py                        # the command-line demo
+│   ├── cli.py                        # the command-line demo
+│   └── api.py                        # FastAPI service: runs, SSE trace stream, decisions
+├── web/                              # React + TypeScript approval UI (Vite)
+│   └── src/                          # run panel, live pipeline view, approval screen
 └── tests/
     ├── test_smoke.py                 # end-to-end behavior: gate, approval, rejection
+    ├── test_api.py                   # Stage 3: API run lifecycle, SSE stream, gate decisions
     ├── test_checkpoint_resume.py     # restart-resume proof against a real SQLite file
     ├── test_adapters.py              # adapter contract + malformed-output retry/failure
     ├── test_mcp_tools.py             # allowlist allow/deny + the real MCP stdio path
@@ -187,26 +221,27 @@ The queen stays protected at the warm center of the cluster and largely stops la
 - **Tools are called through MCP, behind allowlists.** The researcher's retrieval goes through the in-repo MCP server over stdio, and the gateway refuses any call that is not on the calling agent's allowlist — enforced in code and covered by tests, not by prompt instructions.
 - **No secrets in the repo.** Configuration is environment variables with a committed `.env.example` of placeholders; the local Postgres uses trust auth so not even a dev password is stored.
 - **Citations checked by code.** The critic is not an LLM grading another LLM. It checks, mechanically, that every claim sentence cites evidence and every citation resolves.
+- **Streaming is SSE, and the API is a wrapper, not a second system.** Node events flow one way (server -> client), decisions arrive as ordinary POSTs, so Server-Sent Events suffice and no WebSocket channel goes unused. The API holds no workflow logic: starting, pausing, and deciding all happen inside the graph and its checkpoints.
 - **State is JSON-native; models validate at the boundary.** Checkpoints stay trivially serializable, and malformed hand-offs raise instead of silently entering state.
 - The binding specification — state schema, allowlists, budgets, eval plan, and the quality bar for this repo — is [SPEC.md](SPEC.md).
 
 ## Roadmap
 
 - **Stage 1:** walking skeleton — typed state, supervisor graph, fake adapter, sample corpus, SQLite checkpointing, HITL interrupt, smoke + resume tests.
-- **Stage 2 (this commit):** real Ollama adapter with schema-validated output and bounded retries, MCP tool server + client gateway with per-agent allowlists, Postgres checkpointer verified against a real database, fleet runs against two Ollama hosts.
-- **Stage 3:** React/TypeScript approval UI with streaming.
+- **Stage 2:** real Ollama adapter with schema-validated output and bounded retries, MCP tool server + client gateway with per-agent allowlists, Postgres checkpointer verified against a real database, fleet runs against two Ollama hosts.
+- **Stage 3 (this commit):** FastAPI service (run management, SSE trace streaming, gate decisions through the graph's resume contract) and a React/TypeScript approval UI — live pipeline view, approval screen with cited draft + evidence + critic verdict, result and rejected states.
 - **Stage 4:** reliability pack — retries with backoff, per-node token/cost budgets enforced, failure-recovery test suite (tool errors, timeouts, stuck loops).
 - **Stage 5:** evals — a 30–50 task golden set and the headline table: this workflow vs a single-agent baseline (success %, cost/task, latency), gated in CI.
 - **Stage 6:** polish and public release.
 
 ## Limitations
 
-Honest list, as of Stage 2:
+Honest list, as of Stage 3:
 
 - The default model is still a deterministic fake whose drafts are assembled from corpus claims — that is what makes the default demo reproducible. The Ollama adapter generates real prose, but it is constrained to the retrieved evidence, and on a seven-note corpus its drafts necessarily stay close to the source claims.
 - Retrieval is keyword scoring over seven short sample notes. It is transparent and testable; it is not semantic search.
 - The MCP server uses stdio transport, spawned per tool call. A long-lived remote (HTTP) MCP server is roadmap, not built.
-- Approval happens on the command line. The UI is Stage 3.
+- The API has **no authentication** and binds to localhost: it is a local development and demo server, not a hosted service. Do not expose it to a network as-is. Runs and checkpoints are local files under `.checkpoints/`.
 - Budgets are partially enforced: revision and recursion limits are live; token/cost budgets are tracked in state and enforced in Stage 4. Model-output retries are bounded and live (Stage 2); tool retries/backoff arrive in Stage 4.
 - The Postgres path is verified locally via Docker (compose, trust auth). It has not been run against a managed/cloud Postgres.
 - Eval results do not exist yet. The eval table arrives with Stage 5 and will be published win or lose.

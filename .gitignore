@@ -18,3 +18,4 @@ build/
 *.key
 *secret*
 credentials*
+node_modules/

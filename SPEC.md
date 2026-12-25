@@ -95,8 +95,21 @@ the tools listed for it, and a test proves a denied call is refused.
   the demo runs in one command; `--stop-at-approval` leaves the run paused, and a
   second invocation with `--resume --approve|--reject` on the same `--db`/`--thread`
   completes it — across processes, against the same checkpoint file.
-- Stage 3 replaces the CLI gate with a React/TS approval UI; the graph contract
-  (payload + resume shape) does not change.
+- Stage 3 (built Dec 24, 2026) replaced the CLI gate with a React/TS
+  approval UI; the graph contract (payload + resume shape) did not change.
+  A FastAPI service (`api.py`) wraps the graph: `POST /api/runs` starts a
+  run on a background thread against a per-run SQLite checkpoint,
+  `GET /api/runs/{id}` returns the state snapshot, `GET /api/runs/{id}/events`
+  streams node/status events as Server-Sent Events, and
+  `POST /api/runs/{id}/decision` resumes the graph with
+  `Command(resume={"approved": bool})`. SSE was chosen over WebSocket
+  because the event flow is one-way (server -> client) and decisions are
+  ordinary POSTs; the API never edits graph state directly. The UI
+  (React 19 + TypeScript + Vite, in `web/`) shows the live pipeline, the
+  approval screen (draft with citation chips, evidence, critic verdict),
+  and the approved/rejected result states; `?run=<id>` deep-links to an
+  existing run. The API is unauthenticated and localhost-only — a known
+  v1 limitation, stated in the README.
 
 ## 7. Budgets, retries, loop rules
 
@@ -173,20 +186,24 @@ every stage:
 │   ├── mcp_client.py          # MCP client gateway (Stage 2)
 │   ├── nodes.py               # supervisor / researcher / analyst / critic / approval
 │   ├── graph.py               # graph assembly + checkpointer helpers
-│   └── cli.py                 # command-line demo entry point
+│   ├── cli.py                 # command-line demo entry point
+│   └── api.py                 # FastAPI service: runs, SSE stream, decisions (Stage 3)
+├── web/                       # React + TypeScript approval UI (Stage 3)
 └── tests/
     ├── test_smoke.py
     ├── test_checkpoint_resume.py
     ├── test_adapters.py           # Stage 2
     ├── test_mcp_tools.py          # Stage 2
-    └── test_postgres_checkpoint.py  # Stage 2, runs when a DSN is provided
+    ├── test_postgres_checkpoint.py  # Stage 2, runs when a DSN is provided
+    └── test_api.py                # Stage 3, API lifecycle + SSE + gate decisions
 ```
 
 ## 11. Out of scope for v1
 
 - Linh's real databases (HumanKnowledge / WorldStats / World Monitor) — sample
   corpus only until a later stage.
-- The approval UI (Stage 3), tool retries/failure-recovery suite (Stage 4),
+- Authentication for the API/UI (the local API is unauthenticated in v1,
+  localhost-only, flagged in the README), tool retries/failure-recovery suite (Stage 4),
   evals + baseline (Stage 5), GitHub upload / release (Stage 6, on Linh's
   word only). (The MCP server and the Ollama adapter moved out of this
   list in Stage 2 — both are built and verified.)
@@ -207,3 +224,8 @@ every stage:
   langgraph-checkpoint-postgres 3.3 + psycopg 3.3 (optional `postgres`
   extra), Docker Desktop on the M1 (daemon started for the Postgres
   verification; compose service postgres:16)
+- Stage 3 additions (Dec 24, 2026): FastAPI + uvicorn (optional `api`
+  extra), React 19 + Vite 6 + TypeScript 5.8 under `web/` (Node v24.14.0,
+  npm 11.9); `npm run build` (tsc strict + vite) verified clean; the
+  approval UI was verified in headless Chrome on the M1 against the live
+  API, screenshot at `docs/approval-ui.png`
