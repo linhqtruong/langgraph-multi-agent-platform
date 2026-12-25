@@ -19,3 +19,4 @@ build/
 *secret*
 credentials*
 node_modules/
+*.tsbuildinfo
