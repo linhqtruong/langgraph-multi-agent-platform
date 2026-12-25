@@ -1,0 +1,17 @@
+# Stage 2 switches the checkpointer from SQLite to Postgres.
+# Stage 1 runs entirely on SQLite; this service is defined for that later
+# stage and is not used yet.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: multiagent
+      POSTGRES_USER: multiagent
+      POSTGRES_PASSWORD: REMOVED-dev-placeholder
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:

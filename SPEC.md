@@ -1,0 +1,183 @@
+# SPEC — Multi-Agent Platform, Hardened — v1
+
+Date: Dec 24, 2026. Derived from PLAN.md + TEARDOWN.md. This is the contract for
+Stages 1–6; changes to this spec are made here first, then in code.
+
+## 1. Purpose
+
+One hardened multi-agent workflow — **Research → Critique → Cited Synthesis** — built
+on LangGraph (Python 1.3.x), proving production concerns that framework examples
+skip: durable checkpointing with restart-resume, a human approval interrupt, enforced
+budgets, mechanically verified citations, and (Stage 5) an eval with a single-agent
+baseline. Clean-room implementation; no AIMNOW product code.
+
+## 2. Workflow (v1)
+
+1. **Supervisor** creates the plan and routes. Routing is deterministic code over
+   typed state (not an LLM's free choice) in v1.
+2. **Researcher** retrieves evidence from the corpus via its tool allowlist.
+3. **Analyst** drafts a synthesis in which every claim sentence carries a citation
+   to a retrieved evidence note.
+4. **Critic** mechanically verifies the draft: every claim sentence has a citation,
+   every citation resolves to retrieved evidence. On failure it sends the draft back
+   to the Analyst (bounded revisions).
+5. **Approval (HITL interrupt)** pauses the run durably. A human approves or rejects.
+   Only an approved draft becomes `final`. Nothing is "published" without approval.
+
+Sample question for the demo: *"How do honey bees survive the winter?"* against the
+in-repo sample corpus (Stage 1). Linh's real databases are out of scope until a
+later stage (see §9).
+
+## 3. Typed state schema
+
+LangGraph `TypedDict` state; all values JSON-native so checkpoints serialize cleanly.
+Structured payloads are validated through Pydantic models at every node boundary
+before entering state (see §8 quality bar).
+
+| Field | Type | Reducer | Meaning |
+|---|---|---|---|
+| `question` | `str` | overwrite | The user's research question |
+| `plan` | `list[str]` | overwrite | Supervisor's step list |
+| `evidence` | `list[dict]` | merge by `note_id` (dedupe) | Retrieved notes, as validated `Evidence` model dumps |
+| `draft` | `str` | overwrite | Analyst's cited synthesis draft |
+| `citations` | `list[str]` | overwrite | Note ids cited in the current draft |
+| `critique` | `dict \| None` | overwrite | Validated `Critique` model dump; `None` until the critic runs |
+| `revision_count` | `int` | overwrite | Analyst revisions after a failed critique |
+| `status` | `str` | overwrite | `running` → `awaiting_approval` → `approved` \| `rejected` |
+| `final` | `str` | overwrite | The approved synthesis; empty until approval |
+| `trace` | `list[str]` | append | Node-visit trace, in order |
+| `tokens_used` | `int` | add | Adapter-reported token estimate, accumulated per node |
+
+Pydantic boundary models: `Evidence` (note_id, title, claim, excerpt, score),
+`Critique` (passed, issues, checked_claims). Hand-offs that fail validation raise —
+they never enter state silently.
+
+## 4. Agents, roles, tool allowlists
+
+Tools are plain functions in v1; the MCP server wrapping them is Stage 2. Allowlists
+are enforced in code: a node can only call the tools listed for it.
+
+| Node | Role | Allowed tools | Model use |
+|---|---|---|---|
+| `supervisor` | Plan + route | none | Adapter `plan()` only |
+| `researcher` | Retrieve evidence | `search_corpus`, `read_note` | Adapter `search_terms()` |
+| `analyst` | Draft cited synthesis | none (works from state evidence) | Adapter `compose()` |
+| `critic` | Verify citations mechanically | `read_note` (spot-check) | none — deterministic checks |
+| `approval` | HITL gate | none | none — `interrupt()` |
+
+## 5. Checkpointing design
+
+- Stage 1: `SqliteSaver` (langgraph-checkpoint-sqlite) on a local file; the demo and
+  tests use it so pause/resume survives process restarts.
+- Stage 2+: PostgresSaver via docker-compose (stub ships in Stage 1) for the
+  production-shaped path. InMemorySaver is used only inside unit tests that do not
+  test persistence.
+- Every run carries a `thread_id`; state is checkpointed at every super-step.
+- The checkpoint-resume test (Stage 1) proves: run → interrupt at approval → discard
+  graph → new graph instance on the same SQLite file → resume → completes.
+
+## 6. HITL interrupt design
+
+- The `approval` node calls `langgraph.types.interrupt()` with a JSON payload:
+  `{question, draft, citations, critique}`.
+- Resume with `Command(resume={"approved": true|false})`.
+- Approval node is side-effect free before the interrupt call (LangGraph re-runs the
+  node from its start on resume).
+- CLI behavior: by default the CLI prints the approval payload and auto-approves so
+  the demo runs in one command; `--stop-at-approval` leaves the run paused, and a
+  second invocation with `--resume --approve|--reject` on the same `--db`/`--thread`
+  completes it — across processes, against the same checkpoint file.
+- Stage 3 replaces the CLI gate with a React/TS approval UI; the graph contract
+  (payload + resume shape) does not change.
+
+## 7. Budgets, retries, loop rules
+
+- `MAX_REVISIONS = 2`: critic failures send the draft back at most twice; a third
+  failure ends the run with `status = "failed_critique"` and the issues recorded.
+- Graph `recursion_limit` is set explicitly (25) on every invoke.
+- `tokens_used` accumulates per node; per-node token budgets and a max-cost budget
+  are enforced by the supervisor in Stage 4 (state fields ship in Stage 1).
+- Retries/backoff for tool and model errors: Stage 4. Stage 1 tools are local and
+  deterministic; the failure-recovery test suite lands with Stage 4.
+
+## 8. World-class quality bar
+
+This repo is a public portfolio artifact. Quality is a feature, and these rules bind
+every stage:
+
+**Code**
+- Type-annotated Python throughout; no untyped public functions.
+- Pydantic models for all structured data crossing node boundaries; schema
+  validation on every agent hand-off (see §3).
+- Ruff (lint + format) configured in `pyproject.toml`; committed code passes
+  `ruff check` and `ruff format --check` clean.
+- Small, focused modules; no god-files; meaningful names; docstrings on public
+  modules, classes, and functions; no dead code; **no TODOs in committed code** —
+  future work lives in this SPEC's roadmap, not in comments.
+- Tests are named for behavior (`test_..._does_...`) and every stage's acceptance
+  tests must pass before the stage is called done.
+
+**README**
+- The README is the product's landing page: pitch, why-it-exists, architecture
+  diagram, production-concern feature list, a quickstart verified to work as
+  written, real demo output (pasted from an actual run, never fabricated),
+  layout tree, design decisions, roadmap, honest limitations.
+- Every claim in the README must be true of the code as committed at that stage;
+  future work is labeled roadmap, never presented as a feature. No inflated
+  numbers, no fake badges, no badge walls, no emoji spam.
+
+**Process**
+- `make setup / make test / make lint / make demo` are the canonical entry points.
+- Each stage ends with: tests green, ruff clean, README claims re-checked against
+  the code, and a git commit that says what the stage actually delivered.
+
+## 9. Eval plan (Stage 5 — specified now, built later)
+
+- Golden set: 30–50 research questions over the corpus with expected evidence ids
+  and must-include facts.
+- Systems compared: this multi-agent workflow vs a single-agent baseline (one
+  retrieve-and-write pass, same adapter, same corpus).
+- Metrics: task success % (critic-pass + human spot-check rubric), citation
+  precision, cost/task (tokens), latency. Published in the README as the headline
+  table, win or lose, with a CI gate that fails on regression.
+
+## 10. Repo layout (v1)
+
+```
+.                              # repo root = this folder
+├── PLAN.md  TEARDOWN.md  SPEC.md
+├── README.md  CONTRIBUTING.md  LICENSE (Stage 6)  .editorconfig  .gitignore
+├── Makefile  pyproject.toml  docker-compose.yml
+├── data/corpus/               # sample notes (Stage 1, authored in-repo)
+├── docs/                      # ADRs and deep-dives (grows by stage)
+├── src/multiagent_platform/
+│   ├── state.py               # TypedDict state + Pydantic boundary models
+│   ├── corpus.py              # corpus loading + keyword search tools
+│   ├── models.py              # model adapter protocol + deterministic fake adapter
+│   ├── nodes.py               # supervisor / researcher / analyst / critic / approval
+│   ├── graph.py               # graph assembly + checkpointer helpers
+│   └── cli.py                 # command-line demo entry point
+└── tests/
+    ├── test_smoke.py
+    └── test_checkpoint_resume.py
+```
+
+## 11. Out of scope for v1
+
+- Linh's real databases (HumanKnowledge / WorldStats / World Monitor) — sample
+  corpus only until a later stage.
+- The MCP server wrapping the tools (Stage 2), the approval UI (Stage 3),
+  retries/failure-recovery suite (Stage 4), evals + baseline (Stage 5),
+  GitHub upload / release (Stage 6, on Linh's word only).
+- Frontier-model integrations and Langfuse wiring (adapter interface is ready;
+  Ollama adapter is Stage 2).
+- Multi-question batch runs, user accounts, any hosted deployment.
+
+## 12. Toolchain (recorded Dec 24, 2026, Mac M1)
+
+- macOS, user `vision`, host Mac-M1
+- Python 3.12.16 (Homebrew, /opt/homebrew/bin/python3.12) — project venv;
+  system python3 is 3.9.6 and is NOT used (LangGraph 1.3 needs >= 3.11)
+- Node v24.14.0 (Stage 3), git 2.54.0 (Apple Git-157)
+- Dependencies pinned in pyproject.toml: langgraph 1.3.x,
+  langgraph-checkpoint-sqlite 3.x, pydantic 2.x, pytest, ruff (dev)
