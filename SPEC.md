@@ -47,6 +47,12 @@ before entering state (see §8 quality bar).
 | `final` | `str` | overwrite | The approved synthesis; empty until approval |
 | `trace` | `list[str]` | append | Node-visit trace, in order |
 | `tokens_used` | `int` | add | Adapter-reported token estimate, accumulated per node |
+| `steps_used` | `int` | add | Supervisor visits, accumulated (Stage 4 budget checks) |
+| `started_at` | `float` | overwrite | Run start (epoch seconds), set at the first supervisor visit |
+| `draft_hash` | `str` | overwrite | SHA-256 of the current draft (Stage 4 loop detection) |
+| `unchanged_drafts` | `int` | overwrite | Consecutive drafts identical to their predecessor |
+| `terminal_reason` | `str` | overwrite | Why the run stopped, for non-approval terminal statuses |
+| `events` | `list[dict]` | append | Structured event log (budget / retry / loop / error events), persisted with the checkpoint for later analysis |
 
 Pydantic boundary models: `Evidence` (note_id, title, claim, excerpt, score),
 `Critique` (passed, issues, checked_claims). Hand-offs that fail validation raise —
@@ -113,17 +119,48 @@ the tools listed for it, and a test proves a denied call is refused.
 
 ## 7. Budgets, retries, loop rules
 
-- `MAX_REVISIONS = 2`: critic failures send the draft back at most twice; a third
-  failure ends the run with `status = "failed_critique"` and the issues recorded.
-- Graph `recursion_limit` is set explicitly (25) on every invoke.
-- `tokens_used` accumulates per node; per-node token budgets and a max-cost budget
-  are enforced by the supervisor in Stage 4 (state fields ship in Stage 1).
-- Retries/backoff for tool errors: Stage 4; the failure-recovery test suite
-  lands with Stage 4. Model-output handling landed earlier, in Stage 2
-  (a divergence from the original staging, required by the Stage 2 brief):
-  the Ollama adapter validates every response against Pydantic schemas and
-  retries malformed output a bounded number of times (3), then fails the
-  run cleanly with `ModelOutputError`.
+Implemented in `reliability.py` (Stage 4) and wired into the nodes:
+
+- **Budgets.** Every run carries a `Budgets` value — `max_tokens` (20,000),
+  `max_steps` (50), `max_seconds` (600), `max_revisions` (2; the former
+  `MAX_REVISIONS` constant is now the default) — configured via the
+  `BUDGET_*` environment variables, CLI flags, per-run API fields, or the
+  `build_graph(budgets=...)` argument. The supervisor checks them at every
+  visit; a violation ends the run with `status = "budget_exceeded"`, a
+  `terminal_reason` naming the budget (e.g. `budget_exceeded: tokens
+  (limit 10, used 195)`), and nothing published. The checkpoint remains
+  fully inspectable. The wall-clock check happens at supervisor visits,
+  not by preempting a node mid-flight.
+- **Revision budget.** Critic failures send the draft back at most
+  `max_revisions` times; a further failure ends the run with
+  `status = "failed_critique"` and the issues recorded.
+- **Loop detection.** The analyst hashes every draft. If a draft is
+  byte-identical to its predecessor after a failed critique, the run is
+  making no progress and the critic ends it with
+  `status = "loop_detected"` — before the revision budget is exhausted.
+  Longer cycles are bounded by the step budget and the graph
+  `recursion_limit` (set explicitly, 25, on every invoke).
+- **Retries.** One shared policy (`RetryPolicy`: 3 attempts, exponential
+  backoff 0.5s → 1s → 2s capped at 8s) retries *transient* failures only —
+  timeouts, transport errors, HTTP 5xx, and the tool layer's
+  `TransientToolError`/`ToolTimeoutError`. Deterministic failures (schema
+  validation, allowlist denials, HTTP 4xx) are never retried. The policy
+  covers MCP tool calls (researcher) and the Ollama adapter's HTTP calls;
+  retry attempts are recorded in the trace and in the structured `events`
+  log. Exhausted tool failures and persistent model-output failures end
+  the run with `status = "error"` and a `terminal_reason` prefixed
+  `tool_error:` / `model_output:`; the CLI maps that status to exit code
+  2 and `budget_exceeded`/`loop_detected`/`failed_critique` to exit
+  code 3. Model-output handling itself landed in Stage 2 (a divergence
+  from the original staging, required by the Stage 2 brief): the Ollama
+  adapter validates every response against Pydantic schemas and retries
+  malformed output a bounded number of times (3), then raises
+  `ModelOutputError`.
+- **Failure-recovery suite.** `tests/test_reliability.py` injects each
+  failure mode with stubs (tool error, tool timeout, transient recovery,
+  allowlist denial, persistent malformed output, stuck loop, each budget,
+  unreachable endpoint at graph and CLI level) and asserts the terminal
+  status plus an empty `final` — never merely an exception type.
 
 ## 8. World-class quality bar
 
@@ -181,6 +218,7 @@ every stage:
 │   ├── models.py              # model adapter protocol + deterministic fake adapter
 │   ├── ollama.py              # Ollama adapter (Stage 2): validated JSON model calls
 │   ├── config.py              # environment settings + adapter factory (Stage 2)
+│   ├── reliability.py         # Budgets + transient-retry policy (Stage 4)
 │   ├── tools.py               # tool allowlists + local gateway (Stage 2)
 │   ├── mcp_server.py          # MCP server for the corpus tools (Stage 2)
 │   ├── mcp_client.py          # MCP client gateway (Stage 2)
@@ -195,7 +233,8 @@ every stage:
     ├── test_adapters.py           # Stage 2
     ├── test_mcp_tools.py          # Stage 2
     ├── test_postgres_checkpoint.py  # Stage 2, runs when a DSN is provided
-    └── test_api.py                # Stage 3, API lifecycle + SSE + gate decisions
+    ├── test_api.py                # Stage 3, API lifecycle + SSE + gate decisions
+    └── test_reliability.py        # Stage 4, fault-injection failure-recovery suite
 ```
 
 ## 11. Out of scope for v1
@@ -203,10 +242,12 @@ every stage:
 - Linh's real databases (HumanKnowledge / WorldStats / World Monitor) — sample
   corpus only until a later stage.
 - Authentication for the API/UI (the local API is unauthenticated in v1,
-  localhost-only, flagged in the README), tool retries/failure-recovery suite (Stage 4),
+  localhost-only, flagged in the README),
   evals + baseline (Stage 5), GitHub upload / release (Stage 6, on Linh's
   word only). (The MCP server and the Ollama adapter moved out of this
-  list in Stage 2 — both are built and verified.)
+  list in Stage 2 — both are built and verified; the Stage 4 reliability
+  pack — budgets, retries, loop detection, failure-recovery suite — moved
+  out in Stage 4, also built and verified.)
 - Frontier-model integrations and Langfuse wiring (adapter interface is ready).
 - A long-lived remote (HTTP) MCP server; Stage 2 uses per-call stdio.
 - Multi-question batch runs, user accounts, any hosted deployment.
@@ -229,3 +270,8 @@ every stage:
   npm 11.9); `npm run build` (tsc strict + vite) verified clean; the
   approval UI was verified in headless Chrome on the M1 against the live
   API, screenshot at `docs/approval-ui.png`
+- Stage 4 additions (Dec 24, 2026): no new dependencies — budgets, the
+  retry policy, and loop detection are implemented with the standard
+  library plus the existing httpx/langgraph stack. Suite after Stage 4:
+  36 passed + 1 skipped (Postgres DSN test) on the M1; the
+  fault-injection file runs in ~3s with zero-delay test policies

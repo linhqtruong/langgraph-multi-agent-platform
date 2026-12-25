@@ -40,6 +40,9 @@ export interface RunSnapshot {
   final: string;
   trace: string[];
   tokens_used: number;
+  steps_used: number;
+  terminal_reason: string;
+  events: Array<Record<string, unknown>>;
   approval: ApprovalPayload | null;
   error: string | null;
 }
@@ -49,6 +52,7 @@ export interface StreamEvent {
   node?: string;
   trace?: string[];
   tokens_used?: number;
+  events?: Array<Record<string, unknown>>;
   status?: string;
   error?: string;
 }

@@ -17,6 +17,14 @@ Runs execute on background threads against a per-run SQLite checkpoint
 file, so a paused run is durable exactly as it is for the CLI. The service
 is a local development server: it has no authentication (see the README's
 limitations) and is not meant to be exposed to a network as-is.
+
+Stage 4: run creation accepts per-run budget overrides
+(``max_tokens`` / ``max_steps`` / ``max_seconds`` / ``max_revisions``),
+snapshots expose the reliability fields (``steps_used``,
+``terminal_reason``, and the structured ``events`` log), and the
+reliability terminal statuses (``budget_exceeded``, ``loop_detected``)
+are first-class run statuses here, with the reason surfaced as the run's
+``error`` text so clients can show why the run stopped.
 """
 
 from __future__ import annotations
@@ -27,7 +35,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -37,15 +45,28 @@ from fastapi.staticfiles import StaticFiles
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
-from multiagent_platform.config import Settings, build_adapter, settings_from_env
+from multiagent_platform.config import (
+    Settings,
+    budgets_from_settings,
+    build_adapter,
+    settings_from_env,
+)
 from multiagent_platform.graph import build_graph, sqlite_checkpointer
+from multiagent_platform.reliability import Budgets
 from multiagent_platform.state import initial_state
 
 RECURSION_LIMIT = 25
 RUNS_DIR = Path(".checkpoints/api")
 WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
 
-TERMINAL_STATUSES = {"approved", "rejected", "failed_critique", "error"}
+TERMINAL_STATUSES = {
+    "approved",
+    "rejected",
+    "failed_critique",
+    "budget_exceeded",
+    "loop_detected",
+    "error",
+}
 
 
 class StartRunRequest(BaseModel):
@@ -53,12 +74,30 @@ class StartRunRequest(BaseModel):
 
     question: str = Field(min_length=1)
     provider: str = "fake"
+    max_tokens: int | None = Field(default=None, gt=0)
+    max_steps: int | None = Field(default=None, gt=0)
+    max_seconds: float | None = Field(default=None, gt=0)
+    max_revisions: int | None = Field(default=None, ge=0)
 
 
 class DecisionRequest(BaseModel):
     """Body of ``POST /api/runs/{run_id}/decision``."""
 
     approved: bool
+
+
+def budgets_for_request(base: Budgets, body: StartRunRequest) -> Budgets:
+    """Apply a start-run request's budget overrides to ``base``."""
+    overrides: dict[str, Any] = {}
+    if body.max_tokens is not None:
+        overrides["max_tokens"] = body.max_tokens
+    if body.max_steps is not None:
+        overrides["max_steps"] = body.max_steps
+    if body.max_seconds is not None:
+        overrides["max_seconds"] = body.max_seconds
+    if body.max_revisions is not None:
+        overrides["max_revisions"] = body.max_revisions
+    return replace(base, **overrides) if overrides else base
 
 
 @dataclass
@@ -99,6 +138,9 @@ class RunRecord:
                 "final": values.get("final", ""),
                 "trace": values.get("trace", []),
                 "tokens_used": values.get("tokens_used", 0),
+                "steps_used": values.get("steps_used", 0),
+                "terminal_reason": values.get("terminal_reason", ""),
+                "events": values.get("events", []),
             }
         return {
             "run_id": self.run_id,
@@ -146,7 +188,7 @@ class RunManager:
             },
         ]
 
-    def start(self, question: str, provider: str) -> RunRecord:
+    def start(self, question: str, provider: str, budgets: Budgets | None = None) -> RunRecord:
         """Create a run and start driving the graph on a background thread."""
         if provider not in {"fake", "ollama"}:
             raise HTTPException(status_code=422, detail=f"Unknown provider: {provider!r}")
@@ -166,7 +208,11 @@ class RunManager:
         adapter = build_adapter(settings)
         record.saver_context = sqlite_checkpointer(record.db_path)
         saver = record.saver_context.__enter__()
-        record.graph = build_graph(checkpointer=saver, adapter=adapter)
+        record.graph = build_graph(
+            checkpointer=saver,
+            adapter=adapter,
+            budgets=budgets or budgets_from_settings(self._base_settings),
+        )
         with self._lock:
             self._runs[run_id] = record
         thread = threading.Thread(
@@ -218,6 +264,7 @@ class RunManager:
                             "node": node,
                             "trace": update.get("trace", []),
                             "tokens_used": update.get("tokens_used", 0),
+                            "events": update.get("events", []),
                         }
                     )
             self._settle(record)
@@ -238,7 +285,12 @@ class RunManager:
         else:
             graph_status = snapshot.values.get("status", "")
             record.status = graph_status if graph_status else "error"
-            if record.status == "error":
+            reason = snapshot.values.get("terminal_reason", "")
+            if reason:
+                # Surface why the run stopped (budget, loop, tool/model
+                # error) as the run's error text for API/UI clients.
+                record.error = reason
+            elif record.status == "error":
                 record.error = "Run ended without a status."
         record.emit({"type": "status", "status": record.status})
 
@@ -246,7 +298,7 @@ class RunManager:
 def create_app(manager: RunManager | None = None) -> FastAPI:
     """Build the FastAPI application around ``manager``."""
     runs = manager or RunManager()
-    app = FastAPI(title="Multi-Agent Platform API", version="0.3.0")
+    app = FastAPI(title="Multi-Agent Platform API", version="0.4.0")
     app.state.runs = runs
 
     @app.get("/api/health")
@@ -262,7 +314,8 @@ def create_app(manager: RunManager | None = None) -> FastAPI:
     @app.post("/api/runs", status_code=202)
     def start_run(body: StartRunRequest) -> dict[str, Any]:
         """Start a workflow run; it pauses at the approval gate when reached."""
-        record = runs.start(body.question, body.provider)
+        budgets = budgets_for_request(budgets_from_settings(runs._base_settings), body)
+        record = runs.start(body.question, body.provider, budgets=budgets)
         return {"run_id": record.run_id, "status": record.status}
 
     @app.get("/api/runs/{run_id}")

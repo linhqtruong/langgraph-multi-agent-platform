@@ -16,6 +16,7 @@ What it proves, concretely:
 - **Durable execution** — checkpointed state at every step (SQLite or Postgres), with tests that resume a paused run in a new graph instance against both stores.
 - **Human-in-the-loop as a mechanism** — a LangGraph `interrupt()` gate, not an `input()` prompt; driven from the CLI or the React approval UI (Stage 3), both resuming the same durable checkpoint.
 - **Guardrails in code, not prompts** — citation verification, revision limits, and recursion limits are enforced by the graph, not requested from the model.
+- **Budgets, retries, and loop detection (Stage 4)** — every run carries token, step, wall-clock, and revision budgets that the supervisor checks at every visit. Transient tool and model-transport failures are retried with backoff; deterministic failures (schema validation, allowlist denials, HTTP 4xx) never are. An analyst that stops making progress is stopped as `loop_detected`. Every failure ends in an explicit terminal status with the reason recorded in the checkpoint — never a hang, never a silent truncation — and a fault-injection test suite proves each path (see the reliability table under Quickstart).
 - **Typed hand-offs** — Pydantic models validate every structured payload crossing a node boundary, including real model output: malformed output is retried a bounded number of times, then the run fails cleanly.
 - **Tools through MCP, with allowlists** — the researcher calls corpus tools through an in-repo MCP server (stdio); a per-agent allowlist is enforced before any tool runs, and a test proves a non-allowlisted call is refused.
 - **A model interface, not a model dependency** — agents run against a small adapter protocol; the deterministic fake adapter ships in the box, and an Ollama adapter runs the same graph on real local models.
@@ -67,6 +68,43 @@ CHECKPOINT_BACKEND=postgres POSTGRES_DSN=postgresql://multiagent@localhost:5432/
 
 Configuration comes from the environment only — see `.env.example`. No
 secrets live in this repository.
+
+### Budgets and failure behavior (Stage 4)
+
+Every run carries four budgets — **tokens, steps, wall-clock seconds, and
+critic revision rounds** — checked by the supervisor at every visit.
+Defaults are 20,000 tokens, 50 steps, 600 seconds, and 2 revisions; set
+them with the `BUDGET_*` environment variables, the matching CLI flags
+(`--max-tokens`, `--max-steps`, `--max-seconds`, `--max-revisions`), or
+per-run fields on `POST /api/runs`. Try the token budget:
+
+```bash
+.venv/bin/python -m multiagent_platform.cli "How do honey bees survive the winter?" --max-tokens 10
+```
+
+```text
+Trace:
+  - supervisor: planned
+  - researcher: 4 notes retrieved
+  - supervisor: budget exceeded (tokens (limit 10, used 195))
+Status: budget_exceeded
+Reason: budget_exceeded: tokens (limit 10, used 195)
+```
+
+The run stops, publishes nothing, exits with code 3, and its checkpoint
+stays on disk for inspection. The full failure contract:
+
+| Failure | Behavior | Terminal status |
+|---|---|---|
+| Token, step, or wall-clock budget exhausted | Supervisor stops the run at its next visit; the checkpoint stays inspectable | `budget_exceeded` (the reason names the budget) |
+| Analyst produces an unchanged draft after a failed critique | Detected as a no-progress loop, before revisions run out | `loop_detected` |
+| Critic keeps failing and the revision budget runs out | Draft returned at most `max_revisions` times | `failed_critique` |
+| Transient tool failure (timeout, transport, HTTP 5xx) | Retried with backoff (3 attempts by default); attempts are recorded in the trace and the structured events log | the run continues, or `error` after the last attempt |
+| Tool failure after retries | The run ends with the failure recorded | `error` (`tool_error: ...`) |
+| Allowlist denial | Never retried — it is a programming error and propagates immediately | — (raised) |
+| Model output never validates | Bounded retries inside the adapter, then a clean failure | `error` (`model_output: ...`) |
+| Model endpoint unreachable | The same clean failure path; the CLI exits 2 and the API surfaces the reason as the run's error | `error` |
+| Human rejects at the gate | Nothing is published | `rejected` |
 
 ### Approval UI
 
@@ -195,6 +233,7 @@ The queen stays protected at the warm center of the cluster and largely stops la
 │   ├── models.py                     # model adapter protocol + deterministic fake adapter
 │   ├── ollama.py                     # Ollama adapter: JSON-validated real-model calls
 │   ├── config.py                     # environment-based settings + adapter factory
+│   ├── reliability.py                # Stage 4: run budgets + transient-retry policy
 │   ├── tools.py                      # per-agent tool allowlists + local gateway
 │   ├── mcp_server.py                 # MCP server exposing the corpus tools (stdio)
 │   ├── mcp_client.py                 # MCP client gateway used by the researcher
@@ -210,6 +249,7 @@ The queen stays protected at the warm center of the cluster and largely stops la
     ├── test_checkpoint_resume.py     # restart-resume proof against a real SQLite file
     ├── test_adapters.py              # adapter contract + malformed-output retry/failure
     ├── test_mcp_tools.py             # allowlist allow/deny + the real MCP stdio path
+    ├── test_reliability.py           # Stage 4: fault-injection failure-recovery suite
     └── test_postgres_checkpoint.py   # Postgres resume proof (runs when a DSN is provided)
 ```
 
@@ -220,6 +260,7 @@ The queen stays protected at the warm center of the cluster and largely stops la
 - **Real model output is validated, not trusted.** The Ollama adapter requires JSON, validates it against Pydantic schemas, and checks that every citation resolves to retrieved evidence — bounded retries, then a clean failure. Nothing unvalidated enters state.
 - **Tools are called through MCP, behind allowlists.** The researcher's retrieval goes through the in-repo MCP server over stdio, and the gateway refuses any call that is not on the calling agent's allowlist — enforced in code and covered by tests, not by prompt instructions.
 - **No secrets in the repo.** Configuration is environment variables with a committed `.env.example` of placeholders; the local Postgres uses trust auth so not even a dev password is stored.
+- **Failures are statuses, not stack traces.** Budgets, loop detection, and exhausted retries terminate runs with explicit statuses and a recorded reason in the checkpoint (`budget_exceeded`, `loop_detected`, `error`), and the retry policy retries only failures that could plausibly succeed on a second attempt. The fault-injection suite in `tests/test_reliability.py` drives each failure mode with stubs and asserts the terminal status, not just an exception type.
 - **Citations checked by code.** The critic is not an LLM grading another LLM. It checks, mechanically, that every claim sentence cites evidence and every citation resolves.
 - **Streaming is SSE, and the API is a wrapper, not a second system.** Node events flow one way (server -> client), decisions arrive as ordinary POSTs, so Server-Sent Events suffice and no WebSocket channel goes unused. The API holds no workflow logic: starting, pausing, and deciding all happen inside the graph and its checkpoints.
 - **State is JSON-native; models validate at the boundary.** Checkpoints stay trivially serializable, and malformed hand-offs raise instead of silently entering state.
@@ -229,8 +270,8 @@ The queen stays protected at the warm center of the cluster and largely stops la
 
 - **Stage 1:** walking skeleton — typed state, supervisor graph, fake adapter, sample corpus, SQLite checkpointing, HITL interrupt, smoke + resume tests.
 - **Stage 2:** real Ollama adapter with schema-validated output and bounded retries, MCP tool server + client gateway with per-agent allowlists, Postgres checkpointer verified against a real database, fleet runs against two Ollama hosts.
-- **Stage 3 (this commit):** FastAPI service (run management, SSE trace streaming, gate decisions through the graph's resume contract) and a React/TypeScript approval UI — live pipeline view, approval screen with cited draft + evidence + critic verdict, result and rejected states.
-- **Stage 4:** reliability pack — retries with backoff, per-node token/cost budgets enforced, failure-recovery test suite (tool errors, timeouts, stuck loops).
+- **Stage 3:** FastAPI service (run management, SSE trace streaming, gate decisions through the graph's resume contract) and a React/TypeScript approval UI — live pipeline view, approval screen with cited draft + evidence + critic verdict, result and rejected states.
+- **Stage 4 (this commit):** reliability pack — per-run budgets (tokens, steps, wall-clock, revisions) enforced by the supervisor with a `budget_exceeded` terminal status, loop detection for no-progress revisions, retry-with-backoff for transient tool/model failures only, and a fault-injection failure-recovery test suite (tool errors, timeouts, stuck loops, unreachable endpoints). The approval UI shows the reliability terminal states distinctly.
 - **Stage 5:** evals — a 30–50 task golden set and the headline table: this workflow vs a single-agent baseline (success %, cost/task, latency), gated in CI.
 - **Stage 6:** polish and public release.
 
@@ -242,7 +283,7 @@ Honest list, as of Stage 3:
 - Retrieval is keyword scoring over seven short sample notes. It is transparent and testable; it is not semantic search.
 - The MCP server uses stdio transport, spawned per tool call. A long-lived remote (HTTP) MCP server is roadmap, not built.
 - The API has **no authentication** and binds to localhost: it is a local development and demo server, not a hosted service. Do not expose it to a network as-is. Runs and checkpoints are local files under `.checkpoints/`.
-- Budgets are partially enforced: revision and recursion limits are live; token/cost budgets are tracked in state and enforced in Stage 4. Model-output retries are bounded and live (Stage 2); tool retries/backoff arrive in Stage 4.
+- Budgets are enforced per run (tokens, steps, wall-clock, revisions) and retries cover transient tool and model-transport failures, but there is no *cost* budget in currency: token counts are adapter estimates (or Ollama-reported), and no pricing table is applied. The wall-clock budget is checked at supervisor visits, not by preempting a node mid-flight — a single very long model call can overrun it, bounded by the adapter and tool timeouts. Loop detection covers the no-progress case (an unchanged draft after a failed critique); more exotic cycles are bounded by the step budget and the graph recursion limit.
 - The Postgres path is verified locally via Docker (compose, trust auth). It has not been run against a managed/cloud Postgres.
 - Eval results do not exist yet. The eval table arrives with Stage 5 and will be published win or lose.
 

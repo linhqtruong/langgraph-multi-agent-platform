@@ -21,6 +21,7 @@ from multiagent_platform.nodes import (
     make_supervisor,
     route_after_supervisor,
 )
+from multiagent_platform.reliability import Budgets, RetryPolicy
 from multiagent_platform.state import WorkflowState
 from multiagent_platform.tools import LocalToolGateway, ToolGateway
 
@@ -33,6 +34,8 @@ def build_graph(
     adapter: ModelAdapter | None = None,
     notes: list[CorpusNote] | None = None,
     gateway: ToolGateway | None = None,
+    budgets: Budgets | None = None,
+    retry_policy: RetryPolicy | None = None,
 ) -> CompiledStateGraph:
     """Assemble and compile the workflow graph.
 
@@ -42,6 +45,9 @@ def build_graph(
     custom ``notes`` list to research over a different in-memory corpus (the
     researcher then uses the local gateway, since the MCP server serves the
     in-repo corpus), or an explicit ``gateway`` to override both.
+    ``budgets`` and ``retry_policy`` configure the Stage 4 reliability pack
+    (see :mod:`multiagent_platform.reliability`); both default to the
+    documented standard values.
     """
     adapter = adapter or FakeModelAdapter()
     if gateway is None:
@@ -49,12 +55,13 @@ def build_graph(
             gateway = LocalToolGateway(notes)
         else:
             gateway = McpToolGateway()
+    limits = budgets or Budgets()
 
     builder = StateGraph(WorkflowState)
-    builder.add_node("supervisor", make_supervisor(adapter))
-    builder.add_node("researcher", make_researcher(adapter, gateway))
+    builder.add_node("supervisor", make_supervisor(adapter, limits))
+    builder.add_node("researcher", make_researcher(adapter, gateway, retry_policy))
     builder.add_node("analyst", make_analyst(adapter))
-    builder.add_node("critic", make_critic())
+    builder.add_node("critic", make_critic(limits.max_revisions))
     builder.add_node("approval", approval_node)
 
     builder.add_edge(START, "supervisor")

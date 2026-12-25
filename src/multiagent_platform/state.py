@@ -4,6 +4,12 @@ The graph state is a LangGraph ``TypedDict`` whose values are all JSON-native,
 so checkpoints serialize cleanly to SQLite (Stage 1) or Postgres (Stage 2).
 Structured payloads cross node boundaries as Pydantic models and are validated
 before they enter state; what is stored is the model's JSON dump.
+
+Stage 4 adds the reliability fields: a step counter and start time for the
+budget checks, a draft hash for loop detection, a terminal reason that says
+*why* a run stopped, and a structured ``events`` log (budget, retry, and
+error events) persisted alongside the human-readable ``trace`` so later
+stages can analyze runs without re-parsing strings.
 """
 
 from __future__ import annotations
@@ -62,6 +68,13 @@ class WorkflowState(TypedDict, total=False):
     final: str
     trace: Annotated[list[str], operator.add]
     tokens_used: Annotated[int, operator.add]
+    # Stage 4 reliability fields.
+    steps_used: Annotated[int, operator.add]
+    started_at: float
+    draft_hash: str
+    unchanged_drafts: int
+    terminal_reason: str
+    events: Annotated[list[dict[str, Any]], operator.add]
 
 
 def initial_state(question: str) -> WorkflowState:
@@ -78,4 +91,10 @@ def initial_state(question: str) -> WorkflowState:
         final="",
         trace=[],
         tokens_used=0,
+        steps_used=0,
+        started_at=0.0,
+        draft_hash="",
+        unchanged_drafts=0,
+        terminal_reason="",
+        events=[],
     )

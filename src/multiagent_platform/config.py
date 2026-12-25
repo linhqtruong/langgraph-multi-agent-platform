@@ -8,6 +8,9 @@ Switching the model provider or the Ollama host is a one-line change:
 - ``MODEL_NAME``: e.g. ``qwen3-vl:8b-instruct``
 - ``CHECKPOINT_BACKEND``: ``sqlite`` (default) or ``postgres``
 - ``POSTGRES_DSN``: connection string for the Postgres checkpointer
+- ``BUDGET_MAX_TOKENS`` / ``BUDGET_MAX_STEPS`` / ``BUDGET_MAX_SECONDS`` /
+  ``BUDGET_MAX_REVISIONS``: the Stage 4 per-run budgets (see
+  :mod:`multiagent_platform.reliability`)
 
 No secrets live in this repository: every value above comes from the
 environment. See ``.env.example`` for placeholder values.
@@ -20,6 +23,8 @@ from dataclasses import dataclass
 
 from multiagent_platform.models import FakeModelAdapter, ModelAdapter
 from multiagent_platform.ollama import OllamaAdapter
+from multiagent_platform.reliability import Budgets
+from multiagent_platform.state import MAX_REVISIONS
 
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
 DEFAULT_MODEL_NAME = "qwen3-vl:8b-instruct"
@@ -34,6 +39,10 @@ class Settings:
     model_name: str = DEFAULT_MODEL_NAME
     checkpoint_backend: str = "sqlite"
     postgres_dsn: str = "postgresql://multiagent@localhost:5432/multiagent"
+    budget_max_tokens: int = 20_000
+    budget_max_steps: int = 50
+    budget_max_seconds: float = 600.0
+    budget_max_revisions: int = MAX_REVISIONS
 
 
 def settings_from_env(env: dict[str, str] | None = None) -> Settings:
@@ -46,6 +55,20 @@ def settings_from_env(env: dict[str, str] | None = None) -> Settings:
         model_name=source.get("MODEL_NAME", defaults.model_name),
         checkpoint_backend=source.get("CHECKPOINT_BACKEND", defaults.checkpoint_backend),
         postgres_dsn=source.get("POSTGRES_DSN", defaults.postgres_dsn),
+        budget_max_tokens=int(source.get("BUDGET_MAX_TOKENS", defaults.budget_max_tokens)),
+        budget_max_steps=int(source.get("BUDGET_MAX_STEPS", defaults.budget_max_steps)),
+        budget_max_seconds=float(source.get("BUDGET_MAX_SECONDS", defaults.budget_max_seconds)),
+        budget_max_revisions=int(source.get("BUDGET_MAX_REVISIONS", defaults.budget_max_revisions)),
+    )
+
+
+def budgets_from_settings(settings: Settings) -> Budgets:
+    """Build the run budgets described by ``settings``."""
+    return Budgets(
+        max_tokens=settings.budget_max_tokens,
+        max_steps=settings.budget_max_steps,
+        max_seconds=settings.budget_max_seconds,
+        max_revisions=settings.budget_max_revisions,
     )
 
 

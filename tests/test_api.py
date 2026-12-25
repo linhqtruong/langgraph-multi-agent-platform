@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from multiagent_platform.api import RunManager, create_app
+from multiagent_platform.config import Settings
 
 QUESTION = "How do honey bees survive the winter?"
 
@@ -132,3 +133,39 @@ def test_unknown_run_is_a_404(client: TestClient) -> None:
     """Unknown run ids are a clean 404, not a 500."""
     response = client.get("/api/runs/does-not-exist")
     assert response.status_code == 404
+
+
+def test_run_with_a_tiny_token_budget_ends_as_budget_exceeded(
+    client: TestClient,
+) -> None:
+    """A run created with max_tokens=10 stops as budget_exceeded, unpublished."""
+    response = client.post(
+        "/api/runs",
+        json={"question": QUESTION, "provider": "fake", "max_tokens": 10},
+    )
+    assert response.status_code == 202
+    run_id = str(response.json()["run_id"])
+    snapshot = wait_for_status(client, run_id, "budget_exceeded")
+    assert snapshot["final"] == ""
+    assert "tokens" in snapshot["terminal_reason"]
+    assert any(event["event"] == "budget_exceeded" for event in snapshot["events"])
+
+
+def test_unreachable_ollama_endpoint_surfaces_a_clean_error() -> None:
+    """A run against a dead model endpoint ends as error with the reason."""
+    manager = RunManager(
+        Settings(
+            provider="ollama",
+            ollama_base_url="http://127.0.0.1:9",
+            model_name="unreachable-model",
+        )
+    )
+    unreachable_client = TestClient(create_app(manager))
+    response = unreachable_client.post(
+        "/api/runs", json={"question": QUESTION, "provider": "ollama"}
+    )
+    assert response.status_code == 202
+    run_id = str(response.json()["run_id"])
+    snapshot = wait_for_status(unreachable_client, run_id, "error")
+    assert snapshot["final"] == ""
+    assert "model_output" in (snapshot["error"] or "")

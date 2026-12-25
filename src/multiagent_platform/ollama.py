@@ -11,6 +11,13 @@ every response through Pydantic schemas before anything reaches the graph:
   :class:`~multiagent_platform.models.ModelOutputError`. A synthesis whose
   citations do not resolve is never allowed to enter state silently.
 
+Two different retry concerns are kept separate (Stage 4): the HTTP call
+itself is wrapped in the shared backoff policy from
+:mod:`multiagent_platform.reliability`, which retries *transient*
+transport failures only (timeouts, connection errors, HTTP 5xx) — an
+HTTP 4xx is raised immediately. The bounded loops above then handle the
+*content* concern: well-delivered responses whose JSON does not validate.
+
 Token usage reported by Ollama (``prompt_eval_count`` + ``eval_count``) is
 accumulated on :attr:`OllamaAdapter.usage_tokens`.
 """
@@ -23,6 +30,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from multiagent_platform.models import FakeModelAdapter, ModelOutputError
+from multiagent_platform.reliability import RetryPolicy, call_with_retry
 from multiagent_platform.state import Evidence
 
 MAX_ATTEMPTS = 3
@@ -56,27 +64,34 @@ class OllamaAdapter:
         client: httpx.Client | None = None,
         timeout: float = 300.0,
         max_attempts: int = MAX_ATTEMPTS,
+        retry_policy: RetryPolicy | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.max_attempts = max_attempts
         self.usage_tokens = 0
+        self._retry_policy = retry_policy or RetryPolicy()
         self._client = client or httpx.Client(base_url=self.base_url, timeout=timeout)
         self._fallback = FakeModelAdapter()
 
     def _chat_json(self, prompt: str) -> dict:
         """Send one chat request and return the decoded JSON content."""
-        response = self._client.post(
-            "/api/chat",
-            json={
-                "model": self.model,
-                "messages": [{"role": "user", "content": prompt}],
-                "stream": False,
-                "format": "json",
-                "options": {"temperature": 0},
-            },
-        )
-        response.raise_for_status()
+
+        def post() -> httpx.Response:
+            response = self._client.post(
+                "/api/chat",
+                json={
+                    "model": self.model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "stream": False,
+                    "format": "json",
+                    "options": {"temperature": 0},
+                },
+            )
+            response.raise_for_status()
+            return response
+
+        response = call_with_retry(post, self._retry_policy)
         data = response.json()
         self.usage_tokens += int(data.get("prompt_eval_count", 0)) + int(data.get("eval_count", 0))
         content = data["message"]["content"]

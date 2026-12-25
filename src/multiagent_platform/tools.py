@@ -12,6 +12,12 @@ the corpus functions directly (used by unit tests and for custom in-memory
 corpora). :class:`~multiagent_platform.mcp_client.McpToolGateway` calls the
 same tools through the in-repo MCP server and is the default for the real
 workflow (see :mod:`multiagent_platform.graph`).
+
+Tool failures are classified for the Stage 4 retry policy (see
+:mod:`multiagent_platform.reliability`): :class:`TransientToolError` (and
+its subclass :class:`ToolTimeoutError`) may be retried with backoff;
+anything else — including :class:`ToolAccessDenied` — is deterministic and
+must not be retried.
 """
 
 from __future__ import annotations
@@ -33,6 +39,18 @@ AGENT_TOOLS: dict[str, frozenset[str]] = {
 
 class ToolAccessDenied(PermissionError):
     """Raised when an agent calls a tool that is not on its allowlist."""
+
+
+class ToolError(RuntimeError):
+    """A tool call failed; the workflow reports it as a run error."""
+
+
+class TransientToolError(ToolError):
+    """A tool failure that may succeed on retry (transport, server busy)."""
+
+
+class ToolTimeoutError(TransientToolError):
+    """A tool call exceeded its time budget."""
 
 
 def ensure_allowed(agent: str, tool: str) -> None:

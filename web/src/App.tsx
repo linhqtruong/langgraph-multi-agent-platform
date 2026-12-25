@@ -243,6 +243,7 @@ export default function App() {
             </ol>
             <div className="run-meta">
               <span>Tokens used: {tokens}</span>
+              {snapshot && <span>Steps: {snapshot.steps_used}</span>}
               {runId && <span>Run {runId}</span>}
             </div>
             {trace.length > 0 && (
@@ -326,10 +327,22 @@ export default function App() {
             </div>
           )}
 
-          {(status === "error" || status === "failed_critique") && (
+          {(status === "error" ||
+            status === "failed_critique" ||
+            status === "budget_exceeded" ||
+            status === "loop_detected") && (
             <div className="card empty rejected">
-              <h2>Run {status === "error" ? "failed" : "failed the critique"}</h2>
-              <p>{snapshot?.error ?? "The run ended without a publishable draft."}</p>
+              <h2>
+                {status === "error" && "Run failed"}
+                {status === "failed_critique" && "Run failed the critique"}
+                {status === "budget_exceeded" && "Run stopped — budget exceeded"}
+                {status === "loop_detected" && "Run stopped — loop detected"}
+              </h2>
+              <p>
+                {snapshot?.error ??
+                  snapshot?.terminal_reason ??
+                  "The run ended without a publishable draft."}
+              </p>
             </div>
           )}
         </section>
