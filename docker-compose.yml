@@ -1,13 +1,14 @@
-# Stage 2 switches the checkpointer from SQLite to Postgres.
-# Stage 1 runs entirely on SQLite; this service is defined for that later
-# stage and is not used yet.
+# Postgres checkpointer service (Stage 2+). SQLite stays the default;
+# this is the production-shaped checkpoint store for local development.
+# Trust auth on localhost only, so the repo carries no password at all;
+# a real deployment supplies its own DSN (and credentials) via POSTGRES_DSN.
 services:
   postgres:
     image: postgres:16
     environment:
       POSTGRES_DB: multiagent
       POSTGRES_USER: multiagent
-      POSTGRES_PASSWORD: REMOVED-dev-placeholder
+      POSTGRES_HOST_AUTH_METHOD: trust
     ports:
       - "5432:5432"
     volumes:

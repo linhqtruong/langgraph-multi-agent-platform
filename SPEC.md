@@ -54,8 +54,12 @@ they never enter state silently.
 
 ## 4. Agents, roles, tool allowlists
 
-Tools are plain functions in v1; the MCP server wrapping them is Stage 2. Allowlists
-are enforced in code: a node can only call the tools listed for it.
+Tools are called through a gateway that enforces the allowlist before any
+tool runs. Since Stage 2 the default gateway calls the tools through the
+in-repo MCP server (stdio transport, official Python SDK); a local gateway
+that calls the same functions in-process exists for unit tests and custom
+in-memory corpora. Allowlists are enforced in code: a node can only call
+the tools listed for it, and a test proves a denied call is refused.
 
 | Node | Role | Allowed tools | Model use |
 |---|---|---|---|
@@ -69,9 +73,13 @@ are enforced in code: a node can only call the tools listed for it.
 
 - Stage 1: `SqliteSaver` (langgraph-checkpoint-sqlite) on a local file; the demo and
   tests use it so pause/resume survives process restarts.
-- Stage 2+: PostgresSaver via docker-compose (stub ships in Stage 1) for the
-  production-shaped path. InMemorySaver is used only inside unit tests that do not
-  test persistence.
+- Stage 2+: PostgresSaver via docker-compose for the production-shaped
+  path — verified Dec 24, 2026 against the compose Postgres on the dev
+  machine (pause → new graph instance → resume → approved), including a
+  two-process CLI run. SQLite remains the default. The compose service
+  uses trust auth on localhost so the repo stores no password; real
+  deployments pass their own `POSTGRES_DSN`. InMemorySaver is used only
+  inside unit tests that do not test persistence.
 - Every run carries a `thread_id`; state is checkpointed at every super-step.
 - The checkpoint-resume test (Stage 1) proves: run → interrupt at approval → discard
   graph → new graph instance on the same SQLite file → resume → completes.
@@ -97,8 +105,12 @@ are enforced in code: a node can only call the tools listed for it.
 - Graph `recursion_limit` is set explicitly (25) on every invoke.
 - `tokens_used` accumulates per node; per-node token budgets and a max-cost budget
   are enforced by the supervisor in Stage 4 (state fields ship in Stage 1).
-- Retries/backoff for tool and model errors: Stage 4. Stage 1 tools are local and
-  deterministic; the failure-recovery test suite lands with Stage 4.
+- Retries/backoff for tool errors: Stage 4; the failure-recovery test suite
+  lands with Stage 4. Model-output handling landed earlier, in Stage 2
+  (a divergence from the original staging, required by the Stage 2 brief):
+  the Ollama adapter validates every response against Pydantic schemas and
+  retries malformed output a bounded number of times (3), then fails the
+  run cleanly with `ModelOutputError`.
 
 ## 8. World-class quality bar
 
@@ -152,25 +164,34 @@ every stage:
 ├── docs/                      # ADRs and deep-dives (grows by stage)
 ├── src/multiagent_platform/
 │   ├── state.py               # TypedDict state + Pydantic boundary models
-│   ├── corpus.py              # corpus loading + keyword search tools
+│   ├── corpus.py              # corpus loading + keyword search
 │   ├── models.py              # model adapter protocol + deterministic fake adapter
+│   ├── ollama.py              # Ollama adapter (Stage 2): validated JSON model calls
+│   ├── config.py              # environment settings + adapter factory (Stage 2)
+│   ├── tools.py               # tool allowlists + local gateway (Stage 2)
+│   ├── mcp_server.py          # MCP server for the corpus tools (Stage 2)
+│   ├── mcp_client.py          # MCP client gateway (Stage 2)
 │   ├── nodes.py               # supervisor / researcher / analyst / critic / approval
 │   ├── graph.py               # graph assembly + checkpointer helpers
 │   └── cli.py                 # command-line demo entry point
 └── tests/
     ├── test_smoke.py
-    └── test_checkpoint_resume.py
+    ├── test_checkpoint_resume.py
+    ├── test_adapters.py           # Stage 2
+    ├── test_mcp_tools.py          # Stage 2
+    └── test_postgres_checkpoint.py  # Stage 2, runs when a DSN is provided
 ```
 
 ## 11. Out of scope for v1
 
 - Linh's real databases (HumanKnowledge / WorldStats / World Monitor) — sample
   corpus only until a later stage.
-- The MCP server wrapping the tools (Stage 2), the approval UI (Stage 3),
-  retries/failure-recovery suite (Stage 4), evals + baseline (Stage 5),
-  GitHub upload / release (Stage 6, on Linh's word only).
-- Frontier-model integrations and Langfuse wiring (adapter interface is ready;
-  Ollama adapter is Stage 2).
+- The approval UI (Stage 3), tool retries/failure-recovery suite (Stage 4),
+  evals + baseline (Stage 5), GitHub upload / release (Stage 6, on Linh's
+  word only). (The MCP server and the Ollama adapter moved out of this
+  list in Stage 2 — both are built and verified.)
+- Frontier-model integrations and Langfuse wiring (adapter interface is ready).
+- A long-lived remote (HTTP) MCP server; Stage 2 uses per-call stdio.
 - Multi-question batch runs, user accounts, any hosted deployment.
 
 ## 12. Toolchain (recorded Dec 24, 2026, Mac M1)
@@ -181,3 +202,8 @@ every stage:
 - Node v24.14.0 (Stage 3), git 2.54.0 (Apple Git-157)
 - Dependencies pinned in pyproject.toml: langgraph 1.3.x,
   langgraph-checkpoint-sqlite 3.x, pydantic 2.x, pytest, ruff (dev)
+- Stage 2 additions (Dec 24, 2026): httpx 0.29, mcp Python SDK 1.30
+  (pinned `<2`: the 2.x SDK renamed FastMCP and changed APIs),
+  langgraph-checkpoint-postgres 3.3 + psycopg 3.3 (optional `postgres`
+  extra), Docker Desktop on the M1 (daemon started for the Postgres
+  verification; compose service postgres:16)

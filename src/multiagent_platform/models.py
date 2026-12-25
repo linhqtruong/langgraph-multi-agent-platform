@@ -4,8 +4,8 @@ Every agent talks to a model through the :class:`ModelAdapter` protocol, so
 the workflow never depends on a vendor. Stage 1 ships
 :class:`FakeModelAdapter`: a deterministic, offline adapter that needs no API
 key and no network, which makes the whole workflow runnable and testable
-anywhere. Real adapters (Ollama first, frontier APIs optional) implement the
-same protocol in later stages.
+anywhere. Stage 2 adds :class:`~multiagent_platform.ollama.OllamaAdapter`,
+a real local-model adapter implementing the same protocol.
 """
 
 from __future__ import annotations
@@ -49,6 +49,12 @@ _STOPWORDS = frozenset(
 )
 # Note: "winter" is excluded from search terms because nearly every note in
 # the bee corpus mentions it; it carries no retrieval signal there.
+
+
+class ModelOutputError(RuntimeError):
+    """Raised when a model produces no schema-valid output within the
+    bounded retry limit, so the run fails cleanly instead of putting
+    unvalidated output into state."""
 
 
 class ModelAdapter(Protocol):

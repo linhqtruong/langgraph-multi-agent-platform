@@ -13,9 +13,10 @@ from typing import Any
 
 from langgraph.types import interrupt
 
-from multiagent_platform.corpus import CorpusNote, extract_citations, search_corpus
+from multiagent_platform.corpus import extract_citations
 from multiagent_platform.models import ModelAdapter
 from multiagent_platform.state import MAX_REVISIONS, Critique, Evidence, WorkflowState
+from multiagent_platform.tools import ToolGateway
 
 NodeFunc = Callable[[WorkflowState], dict[str, Any]]
 
@@ -52,12 +53,17 @@ def route_after_supervisor(state: WorkflowState) -> str:
     return "approval"
 
 
-def make_researcher(adapter: ModelAdapter, notes: list[CorpusNote]) -> NodeFunc:
-    """Build the researcher node. Allowlist: ``search_corpus`` only."""
+def make_researcher(adapter: ModelAdapter, gateway: ToolGateway) -> NodeFunc:
+    """Build the researcher node.
+
+    The researcher never touches the corpus directly: it calls
+    ``search_corpus`` through the tool gateway (MCP by default), which
+    enforces its allowlist (SPEC.md section 4).
+    """
 
     def researcher(state: WorkflowState) -> dict[str, Any]:
         terms = adapter.search_terms(state["question"])
-        evidence = search_corpus(notes, terms)
+        evidence = gateway.search_corpus("researcher", terms)
         tokens = sum(adapter.estimate_tokens(item.claim) for item in evidence)
         return {
             "evidence": [item.model_dump() for item in evidence],

@@ -10,7 +10,8 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from multiagent_platform.corpus import CorpusNote, load_corpus
+from multiagent_platform.corpus import CorpusNote
+from multiagent_platform.mcp_client import McpToolGateway
 from multiagent_platform.models import FakeModelAdapter, ModelAdapter
 from multiagent_platform.nodes import (
     approval_node,
@@ -21,6 +22,7 @@ from multiagent_platform.nodes import (
     route_after_supervisor,
 )
 from multiagent_platform.state import WorkflowState
+from multiagent_platform.tools import LocalToolGateway, ToolGateway
 
 CORPUS_DIR = Path(__file__).resolve().parents[2] / "data" / "corpus"
 """Location of the in-repo sample corpus, relative to the package."""
@@ -30,19 +32,27 @@ def build_graph(
     checkpointer: object | None = None,
     adapter: ModelAdapter | None = None,
     notes: list[CorpusNote] | None = None,
+    gateway: ToolGateway | None = None,
 ) -> CompiledStateGraph:
     """Assemble and compile the workflow graph.
 
     Defaults give the fully offline demo: the deterministic fake adapter and
-    the in-repo sample corpus. Pass a real adapter or a different corpus to
-    run the same graph against real models and data.
+    the in-repo sample corpus, with the researcher calling its tools through
+    the MCP server. Pass a real adapter to run against a real model, a
+    custom ``notes`` list to research over a different in-memory corpus (the
+    researcher then uses the local gateway, since the MCP server serves the
+    in-repo corpus), or an explicit ``gateway`` to override both.
     """
     adapter = adapter or FakeModelAdapter()
-    notes = notes if notes is not None else load_corpus(CORPUS_DIR)
+    if gateway is None:
+        if notes is not None:
+            gateway = LocalToolGateway(notes)
+        else:
+            gateway = McpToolGateway()
 
     builder = StateGraph(WorkflowState)
     builder.add_node("supervisor", make_supervisor(adapter))
-    builder.add_node("researcher", make_researcher(adapter, notes))
+    builder.add_node("researcher", make_researcher(adapter, gateway))
     builder.add_node("analyst", make_analyst(adapter))
     builder.add_node("critic", make_critic())
     builder.add_node("approval", approval_node)
@@ -70,4 +80,20 @@ def sqlite_checkpointer(db_path: Path) -> Iterator[SqliteSaver]:
     """Yield a ``SqliteSaver`` on ``db_path``, creating parent directories."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with SqliteSaver.from_conn_string(str(db_path)) as saver:
+        yield saver
+
+
+@contextmanager
+def postgres_checkpointer(dsn: str) -> Iterator[object]:
+    """Yield a Postgres checkpointer for ``dsn``, creating its tables.
+
+    The Postgres saver lives in the optional ``postgres`` extra
+    (``langgraph-checkpoint-postgres``); the import is lazy so the default
+    SQLite path never pays for it. Bring the database up with
+    ``docker compose up -d`` (see docker-compose.yml).
+    """
+    from langgraph.checkpoint.postgres import PostgresSaver
+
+    with PostgresSaver.from_conn_string(dsn) as saver:
+        saver.setup()
         yield saver

@@ -1,6 +1,6 @@
 # Multi-Agent Platform, Hardened
 
-**A LangGraph multi-agent workflow — research, critique, cited synthesis — with durable checkpointing, a human approval gate, enforced budgets, and citations that are verified mechanically, not trusted.**
+**A LangGraph multi-agent workflow — research, critique, cited synthesis — with durable checkpointing, a human approval gate, MCP tools with per-agent allowlists, and citations that are verified mechanically, not trusted. Runs offline with a deterministic adapter, or against real local models via Ollama.**
 
 ![Python >=3.11](https://img.shields.io/badge/python-%3E%3D3.11-blue)
 ![LangGraph 1.3](https://img.shields.io/badge/langgraph-1.3-blue)
@@ -9,22 +9,23 @@
 
 Most multi-agent demos are two chatbots passing messages until one of them sounds confident. They have no durable state, no approval gate, no budget, and no way to prove the output is right. This repository is the opposite exercise: **one** real workflow, built to the standard a production system is judged by.
 
-It answers a research question over a corpus and produces a synthesis in which **every claim carries a citation, and a critic node verifies — deterministically, in code — that every citation resolves to evidence that was actually retrieved.** A human approves the result before it is final. The run can be paused, the process killed, and the run resumed from its SQLite checkpoint by a different process. All of it runs offline with a deterministic model adapter: no API key, no network.
+It answers a research question over a corpus and produces a synthesis in which **every claim carries a citation, and a critic node verifies — deterministically, in code — that every citation resolves to evidence that was actually retrieved.** A human approves the result before it is final. The run can be paused, the process killed, and the run resumed from its checkpoint — SQLite by default, Postgres via Docker — by a different process. The default run is offline with a deterministic model adapter: no API key, no network. The same graph also runs against real local models (Ollama), with every model response validated as JSON through Pydantic schemas before it can enter state.
 
 What it proves, concretely:
 
-- **Durable execution** — checkpointed state at every step (SQLite now, Postgres next), with a test that resumes a paused run in a new graph instance.
+- **Durable execution** — checkpointed state at every step (SQLite or Postgres), with tests that resume a paused run in a new graph instance against both stores.
 - **Human-in-the-loop as a mechanism** — a LangGraph `interrupt()` gate, not an `input()` prompt.
 - **Guardrails in code, not prompts** — citation verification, revision limits, and recursion limits are enforced by the graph, not requested from the model.
-- **Typed hand-offs** — Pydantic models validate every structured payload crossing a node boundary.
-- **A model interface, not a model dependency** — agents run against a small adapter protocol; the deterministic fake adapter ships in the box, real models plug in behind it.
+- **Typed hand-offs** — Pydantic models validate every structured payload crossing a node boundary, including real model output: malformed output is retried a bounded number of times, then the run fails cleanly.
+- **Tools through MCP, with allowlists** — the researcher calls corpus tools through an in-repo MCP server (stdio); a per-agent allowlist is enforced before any tool runs, and a test proves a non-allowlisted call is refused.
+- **A model interface, not a model dependency** — agents run against a small adapter protocol; the deterministic fake adapter ships in the box, and an Ollama adapter runs the same graph on real local models.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     START([Question]) --> S[Supervisor<br/>plan + route]
-    S -->|no evidence| R[Researcher<br/>search_corpus]
+    S -->|no evidence| R[Researcher<br/>search_corpus via MCP]
     S -->|evidence, no draft| A[Analyst<br/>cited synthesis]
     S -->|draft, no verdict| C[Critic<br/>verify citations]
     S -->|verdict passed| H[Approval<br/>interrupt: human decides]
@@ -46,6 +47,26 @@ make setup   # create .venv and install the project with dev tools
 make demo    # run the workflow end to end on the sample question
 make test    # run the test suite
 ```
+
+To run the same graph against a real local model, point it at any Ollama
+server on your own network — switching hosts is one environment variable:
+
+```bash
+# A Mac running Ollama:
+MODEL_PROVIDER=ollama OLLAMA_BASE_URL=http://<host>:11434 MODEL_NAME=qwen3-vl:8b-instruct make demo
+# A Windows GPU PC running Ollama: same command, that host's address.
+```
+
+To checkpoint into Postgres instead of SQLite:
+
+```bash
+docker compose up -d   # local Postgres, trust auth on localhost, no password in the repo
+CHECKPOINT_BACKEND=postgres POSTGRES_DSN=postgresql://multiagent@localhost:5432/multiagent \
+  .venv/bin/python -m multiagent_platform.cli "How do honey bees survive the winter?"
+```
+
+Configuration comes from the environment only — see `.env.example`. No
+secrets live in this repository.
 
 ## Demo
 
@@ -100,6 +121,33 @@ To work the gate yourself, across two processes:
 
 The second command resumes from the same SQLite checkpoint file — the first process is gone by then. That is the point.
 
+### Real-model runs (Stage 2)
+
+The same graph, run from a Mac M1 against two Ollama servers on the
+author's home fleet, sample question *"How do honey bees survive the
+winter?"*, Dec 24, 2026. Both runs retrieved evidence through the MCP
+server, passed the critic, and were approved at the gate:
+
+| Host | Model | Wall-clock | Tokens (reported by Ollama) | Critic |
+|---|---|---|---|---|
+| Mac M2 Ollama | qwen3-vl:8b-instruct | 15.6 s | 630 | passed — 4 claims |
+| RTX 5080 Ollama (Windows PC) | qwen3-vl:8b-instruct | 14.1 s | 625 | passed — 4 claims |
+
+At this prompt size the wall-clock is dominated by orchestration, not
+generation, so the GPU's speed advantage barely shows — the table reports
+what was measured, not what the hardware could do on a larger workload.
+The two models also behaved differently: the Mac M2 run's draft followed
+the corpus claim wording closely, while the RTX 5080 run reworded its
+claims and selected a different fourth note. Final synthesis from the
+RTX 5080 run, verbatim:
+
+```text
+Honey bees survive the winter by eating honey stored in the comb during the summer. [honey-stores]
+Honey bees survive cold weather by forming a tight cluster around the queen and shivering their flight muscles to generate heat. [winter-cluster]
+Colonies carrying many varroa mites often collapse before spring even with full honey stores. [varroa-and-winter]
+The queen stays protected at the warm center of the cluster and largely stops laying eggs in midwinter, which cuts the colony's food needs until days lengthen. [queen-in-winter]
+```
+
 ## Project layout
 
 ```text
@@ -107,33 +155,45 @@ The second command resumes from the same SQLite checkpoint file — the first pr
 ├── PLAN.md / TEARDOWN.md / SPEC.md   # plan, competitive teardown, and the v1 spec
 ├── Makefile                          # setup / test / lint / demo
 ├── pyproject.toml                    # packaging, pytest, and ruff configuration
-├── docker-compose.yml                # Postgres for the Stage 2 checkpointer (unused in Stage 1)
+├── docker-compose.yml                # Postgres checkpointer service (trust auth, no password)
+├── .env.example                      # placeholder config; real values come from the environment
 ├── data/corpus/                      # sample notes the demo researches over
 ├── docs/                             # ADRs and deep-dives, added per stage
 ├── src/multiagent_platform/
 │   ├── state.py                      # TypedDict graph state + Pydantic boundary models
-│   ├── corpus.py                     # corpus loading and the researcher's retrieval tools
+│   ├── corpus.py                     # corpus loading and keyword retrieval
 │   ├── models.py                     # model adapter protocol + deterministic fake adapter
+│   ├── ollama.py                     # Ollama adapter: JSON-validated real-model calls
+│   ├── config.py                     # environment-based settings + adapter factory
+│   ├── tools.py                      # per-agent tool allowlists + local gateway
+│   ├── mcp_server.py                 # MCP server exposing the corpus tools (stdio)
+│   ├── mcp_client.py                 # MCP client gateway used by the researcher
 │   ├── nodes.py                      # supervisor, researcher, analyst, critic, approval
-│   ├── graph.py                      # graph assembly + checkpointer helpers
+│   ├── graph.py                      # graph assembly + SQLite/Postgres checkpointer helpers
 │   └── cli.py                        # the command-line demo
 └── tests/
     ├── test_smoke.py                 # end-to-end behavior: gate, approval, rejection
-    └── test_checkpoint_resume.py     # restart-resume proof against a real SQLite file
+    ├── test_checkpoint_resume.py     # restart-resume proof against a real SQLite file
+    ├── test_adapters.py              # adapter contract + malformed-output retry/failure
+    ├── test_mcp_tools.py             # allowlist allow/deny + the real MCP stdio path
+    └── test_postgres_checkpoint.py   # Postgres resume proof (runs when a DSN is provided)
 ```
 
 ## Design decisions
 
 - **LangGraph, supervisor pattern written directly as a graph.** LangChain now recommends the supervisor-via-tools pattern over its prebuilt supervisor library; more importantly, explicit edges make routing inspectable and testable. The full framework comparison — LangGraph vs CrewAI vs AutoGen/AG2 vs OpenAI Agents SDK vs LlamaIndex Workflows, and the gaps this repo exploits — is in [TEARDOWN.md](TEARDOWN.md).
-- **Deterministic fake model first.** A reviewer can run everything with no key and get the same output every time; tests assert behavior, not vibes. Real adapters (Ollama first) implement the same protocol.
+- **Deterministic fake model first.** A reviewer can run everything with no key and get the same output every time; tests assert behavior, not vibes. The Ollama adapter implements the same protocol for real local models.
+- **Real model output is validated, not trusted.** The Ollama adapter requires JSON, validates it against Pydantic schemas, and checks that every citation resolves to retrieved evidence — bounded retries, then a clean failure. Nothing unvalidated enters state.
+- **Tools are called through MCP, behind allowlists.** The researcher's retrieval goes through the in-repo MCP server over stdio, and the gateway refuses any call that is not on the calling agent's allowlist — enforced in code and covered by tests, not by prompt instructions.
+- **No secrets in the repo.** Configuration is environment variables with a committed `.env.example` of placeholders; the local Postgres uses trust auth so not even a dev password is stored.
 - **Citations checked by code.** The critic is not an LLM grading another LLM. It checks, mechanically, that every claim sentence cites evidence and every citation resolves.
 - **State is JSON-native; models validate at the boundary.** Checkpoints stay trivially serializable, and malformed hand-offs raise instead of silently entering state.
 - The binding specification — state schema, allowlists, budgets, eval plan, and the quality bar for this repo — is [SPEC.md](SPEC.md).
 
 ## Roadmap
 
-- **Stage 1 (this commit):** walking skeleton — typed state, supervisor graph, fake adapter, sample corpus, SQLite checkpointing, HITL interrupt, smoke + resume tests.
-- **Stage 2:** real agents behind the adapter (Ollama local-first), MCP tool server with per-agent allowlists, Postgres checkpointer.
+- **Stage 1:** walking skeleton — typed state, supervisor graph, fake adapter, sample corpus, SQLite checkpointing, HITL interrupt, smoke + resume tests.
+- **Stage 2 (this commit):** real Ollama adapter with schema-validated output and bounded retries, MCP tool server + client gateway with per-agent allowlists, Postgres checkpointer verified against a real database, fleet runs against two Ollama hosts.
 - **Stage 3:** React/TypeScript approval UI with streaming.
 - **Stage 4:** reliability pack — retries with backoff, per-node token/cost budgets enforced, failure-recovery test suite (tool errors, timeouts, stuck loops).
 - **Stage 5:** evals — a 30–50 task golden set and the headline table: this workflow vs a single-agent baseline (success %, cost/task, latency), gated in CI.
@@ -141,12 +201,14 @@ The second command resumes from the same SQLite checkpoint file — the first pr
 
 ## Limitations
 
-Honest list, as of Stage 1:
+Honest list, as of Stage 2:
 
-- The model is a deterministic fake. Drafts are assembled from corpus claims, not generated prose. This is deliberate — Stage 1 proves the machinery — but it means output quality says nothing about LLM quality yet.
+- The default model is still a deterministic fake whose drafts are assembled from corpus claims — that is what makes the default demo reproducible. The Ollama adapter generates real prose, but it is constrained to the retrieved evidence, and on a seven-note corpus its drafts necessarily stay close to the source claims.
 - Retrieval is keyword scoring over seven short sample notes. It is transparent and testable; it is not semantic search.
+- The MCP server uses stdio transport, spawned per tool call. A long-lived remote (HTTP) MCP server is roadmap, not built.
 - Approval happens on the command line. The UI is Stage 3.
-- Budgets are partially enforced: revision and recursion limits are live; token/cost budgets are tracked in state and enforced in Stage 4.
+- Budgets are partially enforced: revision and recursion limits are live; token/cost budgets are tracked in state and enforced in Stage 4. Model-output retries are bounded and live (Stage 2); tool retries/backoff arrive in Stage 4.
+- The Postgres path is verified locally via Docker (compose, trust auth). It has not been run against a managed/cloud Postgres.
 - Eval results do not exist yet. The eval table arrives with Stage 5 and will be published win or lose.
 
 ## License
